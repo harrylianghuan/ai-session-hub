@@ -1062,21 +1062,25 @@ struct HubApp: App {
 struct MenuBarLabel: View {
     @ObservedObject private var vm = HubVM.shared
 
+    /// 菜单栏用模板图标(纯星芒单形,系统自动适配深浅菜单栏与 hover 高亮)
     private static let logo: NSImage? = {
-        guard let url = Bundle.main.resourceURL?.appendingPathComponent("icons/app-logo.svg"),
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("icons/menubar.svg"),
               let img = NSImage(contentsOf: url) else { return nil }
+        img.isTemplate = true
         return img
     }()
 
     var body: some View {
         if let logo = Self.logo {
-            HStack(spacing: 3) {
-                Image(nsImage: logo).resizable().frame(width: 16, height: 16)
-                if vm.totals.mem_mb > 1500 {
+            if vm.totals.mem_mb > 1500 {
+                HStack(spacing: 2) {
+                    Image(nsImage: logo).resizable().frame(width: 15, height: 15)
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10))
+                        .font(.system(size: 9))
                         .foregroundStyle(Color.warn)
                 }
+            } else {
+                Image(nsImage: logo).resizable().frame(width: 16, height: 16)
             }
         } else {
             Image(systemName: vm.totals.mem_mb > 1500 ? "exclamationmark.triangle.fill" : "sparkles.rectangle.stack")
