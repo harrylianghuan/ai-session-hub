@@ -3,12 +3,16 @@
 set -e
 cd "$(dirname "$0")"
 
-echo "[1/4] 编译 Swift 前端..."
-swiftc -O -parse-as-library -o AISessionHub main.swift
+echo "[1/4] 编译 Swift 前端(universal: arm64 + x86_64)..."
+mkdir -p build
+swiftc -O -parse-as-library -target arm64-apple-macos13.0 -o build/AISessionHub-arm64 main.swift
+swiftc -O -parse-as-library -target x86_64-apple-macos13.0 -o build/AISessionHub-x86_64 main.swift
+lipo -create -output AISessionHub build/AISessionHub-arm64 build/AISessionHub-x86_64
 
-echo "[2/4] 组装 .app bundle..."
+echo "[2/4] 组装 .app bundle(自包含:后端脚本一并打包)..."
 mkdir -p AISessionHub.app/Contents/MacOS AISessionHub.app/Contents/Resources/icons
 cp AISessionHub AISessionHub.app/Contents/MacOS/
+cp ai_sessions.py AISessionHub.app/Contents/Resources/
 cp resources/icons/*.svg AISessionHub.app/Contents/Resources/icons/
 cp resources/AppIcon.icns AISessionHub.app/Contents/Resources/
 
