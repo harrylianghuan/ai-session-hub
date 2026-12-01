@@ -71,13 +71,20 @@ func pythonPath() -> String {
     return candidates.first { FileManager.default.fileExists(atPath: $0) } ?? "/usr/bin/python3"
 }
 
-let scriptPath = NSHomeDirectory() + "/ai-session-manager/ai_sessions.py"
+/// 后端脚本定位:优先 .app 内置(二进制分发自包含),其次开发目录
+func backendScriptPath() -> String {
+    if let url = Bundle.main.resourceURL?.appendingPathComponent("ai_sessions.py"),
+       FileManager.default.fileExists(atPath: url.path) {
+        return url.path
+    }
+    return NSHomeDirectory() + "/ai-session-manager/ai_sessions.py"
+}
 
 @discardableResult
 func runHelper(_ args: [String]) -> String {
     let task = Process()
     task.executableURL = URL(fileURLWithPath: pythonPath())
-    task.arguments = [scriptPath] + args
+    task.arguments = [backendScriptPath()] + args
     let pipe = Pipe()
     task.standardOutput = pipe
     task.standardError = Pipe()
