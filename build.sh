@@ -14,6 +14,7 @@ mkdir -p AISessionHub.app/Contents/MacOS AISessionHub.app/Contents/Resources/ico
 cp AISessionHub AISessionHub.app/Contents/MacOS/
 cp ai_sessions.py AISessionHub.app/Contents/Resources/
 cp resources/icons/*.svg AISessionHub.app/Contents/Resources/icons/
+cp docs/app-icon.svg AISessionHub.app/Contents/Resources/icons/app-logo.svg
 cp resources/AppIcon.icns AISessionHub.app/Contents/Resources/
 
 cat > AISessionHub.app/Contents/Info.plist <<'EOF'
