@@ -532,6 +532,84 @@ def cmd_resume(tool, cwd, sid):
     print(f"[✓] 已在 iTerm2 打开会话 {sid[:8]}")
 
 
+def cmd_search(query, days=14):
+    """全文搜索会话内容:默认最近 N 天(claude 按 mtime 过滤,codex 按日期目录定位),--all 全量"""
+    q = query.strip()
+    if not q:
+        print(json.dumps(dict(sessions=[]), ensure_ascii=False))
+        return
+    t0 = time.time()
+    cutoff = time.time() - days * 86400
+
+    # 待搜文件清单(时间范围内)
+    targets = []
+    if os.path.isdir(CLAUDE_DIR):
+        for f in glob.glob(os.path.join(CLAUDE_DIR, "*", "*.jsonl")):
+            try:
+                if os.stat(f).st_mtime >= cutoff:
+                    targets.append(f)
+            except OSError:
+                pass
+    if os.path.isdir(CODEX_DIR):
+        if days <= 0:
+            targets += glob.glob(os.path.join(CODEX_DIR, "**", "rollout-*.jsonl"), recursive=True)
+        else:  # codex 按日期目录精确限定,避免扫全量
+            import datetime
+            for i in range(days + 1):
+                d = datetime.date.today() - datetime.timedelta(days=i)
+                dd = os.path.join(CODEX_DIR, f"{d.year}", f"{d.month:02d}", f"{d.day:02d}")
+                if os.path.isdir(dd):
+                    targets += glob.glob(os.path.join(dd, "rollout-*.jsonl"))
+
+    lines_by_file = {}
+    if targets:  # 分批 grep,避免超长 argv;每文件最多 3 个匹配
+        for i in range(0, len(targets), 200):
+            out = sh(["grep", "-i", "-m", "3", "--", q] + targets[i:i + 200], timeout=25)
+            for line in out.splitlines():
+                if ":" not in line:
+                    continue
+                f, content = line.split(":", 1)
+                if f.endswith(".jsonl"):
+                    lines_by_file.setdefault(f, []).append(content)
+    alive_ids = {s["session_id"] for s in discover() if s["session_id"]}
+    results = []
+    for f, contents in lines_by_file.items():
+        if CLAUDE_DIR in f:
+            tool, munged = "claude", os.path.basename(os.path.dirname(f))
+            sid = os.path.basename(f)[:-6]
+        else:
+            tool, munged = "codex", None
+            m = UUID_RE.search(os.path.basename(f))
+            if not m:
+                continue
+            sid = m.group(0)
+        try:
+            st = os.stat(f)
+        except OSError:
+            continue
+        snippet = ""
+        for content in contents:
+            try:
+                obj = json.loads(content)
+            except ValueError:
+                continue
+            _, text = extract_text(obj)
+            p = text.lower().find(q.lower())
+            if text and p >= 0:
+                start = max(0, p - 30)
+                snippet = ("…" if start > 0 else "") + text[start:start + 90] + "…"
+                break
+        cwd = first_line_cwd(f) or (unmunge(munged) if munged else HOME)
+        results.append(dict(session_id=sid, tool=tool, cwd=cwd,
+                            digest=snippet or "(命中该会话)",
+                            last_active=int(st.st_mtime), size_mb=round(st.st_size / 1048576, 1),
+                            alive=sid in alive_ids,
+                            label=f"{tool}@{os.path.basename(cwd.rstrip('/')) or 'home'}"))
+    results.sort(key=lambda x: -x["last_active"])
+    print(json.dumps(dict(sessions=results[:20], elapsed=round(time.time() - t0, 2)),
+                     ensure_ascii=False))
+
+
 def main():
     op = sys.argv[1] if len(sys.argv) > 1 else ""
     if op == "list":
@@ -548,6 +626,16 @@ def main():
         cmd_new(sys.argv[2], sys.argv[3])
     elif op == "kill-idle":
         cmd_kill_idle(dry="--list" in sys.argv)
+    elif op == "search":
+        if len(sys.argv) < 3:
+            print("[!] 用法: search <关键词> [--days N | --all]")
+            sys.exit(1)
+        if "--all" in sys.argv:
+            days = 0
+        else:
+            m = re.search(r"--days\s+(\d+)", " ".join(sys.argv))
+            days = int(m.group(1)) if m else 14
+        cmd_search(sys.argv[2], days)
     elif op == "history":
         cmd_history()
     elif op == "resume":
