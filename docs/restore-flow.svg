@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 168" width="820" height="168" font-family="-apple-system, PingFang SC">
+  
+  <g transform="translate(8,24)">
+    <rect width="236" height="120" rx="14" fill="#14161B" stroke="#3A4150"/>
+    <text x="118" y="52" font-size="30" text-anchor="middle">💾</text>
+    <text x="118" y="82" font-size="14" font-weight="700" fill="#9BA0A8" text-anchor="middle">保存快照</text>
+    <text x="118" y="102" font-size="10.5" fill="#6E737C" text-anchor="middle">重启前点一下,记录全部会话</text>
+  </g>
+  
+  <path d="M 252 84 l 22 -9 v 18 z" fill="#4A5160"/>
+  
+  <g transform="translate(288,24)">
+    <rect width="236" height="120" rx="14" fill="#14161B" stroke="#3A4150"/>
+    <text x="118" y="52" font-size="30" text-anchor="middle">🔄</text>
+    <text x="118" y="82" font-size="14" font-weight="700" fill="#9BA0A8" text-anchor="middle">重启 iTerm2 / 电脑</text>
+    <text x="118" y="102" font-size="10.5" fill="#6E737C" text-anchor="middle">放心退出,历史已落盘</text>
+  </g>
+  
+  <path d="M 532 84 l 22 -9 v 18 z" fill="#4A5160"/>
+  
+  <g transform="translate(568,24)">
+    <rect width="236" height="120" rx="14" fill="#1C1F27" stroke="#D97757"/>
+    <text x="118" y="52" font-size="30" text-anchor="middle">▶️</text>
+    <text x="118" y="82" font-size="14" font-weight="700" fill="#E8E6E1" text-anchor="middle">一键恢复全部</text>
+    <text x="118" y="102" font-size="10.5" fill="#6E737C" text-anchor="middle">所有会话原样回来,继续聊</text>
+  </g>
+</svg>
