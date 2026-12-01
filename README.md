@@ -15,6 +15,28 @@
 
 <p align="center"><sub>界面示意图(演示数据)</sub></p>
 
+## 安装
+
+### 方式一:直接下载(推荐)
+
+1. 从 [Releases](https://github.com/harrylianghuan/ai-session-hub/releases/latest) 下载 `AI-Session-Hub-v1.0.0-universal-macos.zip` 并解压
+2. 把 **AI Session Hub.app** 拖入「应用程序」文件夹
+3. 首次打开:**右键 App → 打开 → 再点「打开」**(个人开发未做 Apple 公证,放行一次即可),或在终端执行:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/AI Session Hub.app"
+```
+
+要求:macOS 13+;Universal 二进制(Apple Silicon / Intel 均可);App 自包含,只需系统自带 Python 3。
+
+### 方式二:源码构建
+
+```bash
+git clone https://github.com/harrylianghuan/ai-session-hub.git
+cd ai-session-hub
+./build.sh && open AISessionHub.app
+```
+
 ## 为什么做这个
 
 用 Claude Code / Codex CLI 干活的人,终端里很快就会散落十几个会话。它们:
