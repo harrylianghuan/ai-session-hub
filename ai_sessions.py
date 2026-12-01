@@ -28,6 +28,28 @@ SNAP_DIR = os.path.join(BASE_DIR, "snapshots")
 LATEST = os.path.join(SNAP_DIR, "latest.json")
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
+# 跨调用持久缓存(mtime 命中则跳过文件读取),把稳态刷新的 IO 降到最低
+CACHE_FILE = "/tmp/ai_session_hub_cache.json"
+
+
+def load_cache():
+    try:
+        with open(CACHE_FILE) as f:
+            c = json.load(f)
+        if isinstance(c, dict) and isinstance(c.get("digest"), dict):
+            return c
+    except (OSError, ValueError):
+        pass
+    return {"digest": {}}
+
+
+def save_cache(c):
+    try:
+        with open(CACHE_FILE, "w") as f:
+            json.dump(c, f)
+    except OSError:
+        pass
+
 # Agent 注册表:tier 1 = 会话级深度支持(id 匹配/摘要/精确恢复)
 #              tier 2 = 进程识别 + cwd 快照恢复(装了就自动出现在面板)
 AGENTS = {
@@ -139,8 +161,8 @@ def extract_text(obj):
     return role, text.strip()
 
 
-def last_message(tool, cwd, sid):
-    """读取会话文件尾部,取最近一条消息做摘要;返回 (digest, mtime)"""
+def last_message(tool, cwd, sid, cache=None):
+    """读取会话文件尾部取摘要;mtime 缓存命中则零 IO;返回 (digest, mtime)"""
     if not sid:
         return "", 0
     if tool == "claude":
@@ -153,8 +175,16 @@ def last_message(tool, cwd, sid):
     try:
         mtime = os.stat(f).st_mtime
         size = os.path.getsize(f)
+    except OSError:
+        return "", 0
+    key = f"{tool}:{sid}"
+    if cache is not None:
+        hit = cache.get(key)
+        if hit and abs(hit[0] - mtime) < 1:  # 会话无新消息 → 直接用缓存摘要
+            return hit[1], mtime
+    try:
         with open(f, "rb") as fh:
-            fh.seek(max(0, size - 65536))
+            fh.seek(max(0, size - 24576))  # 24KB 尾部足够覆盖最近几条消息
             lines = fh.read().decode("utf-8", "ignore").splitlines()
     except OSError:
         return "", 0
@@ -169,7 +199,10 @@ def last_message(tool, cwd, sid):
         role, text = extract_text(obj)
         if text:
             tag = "🙋" if role == "user" else "🤖"
-            return f"{tag} {text[:100]}".replace("\n", " "), mtime
+            digest = f"{tag} {text[:100]}".replace("\n", " ")
+            if cache is not None:
+                cache[key] = (mtime, digest)
+            return digest, mtime
     return "", mtime
 
 
@@ -252,11 +285,30 @@ def codex_session(started):
     return max(cands, key=lambda c: c[1])[2], "mtime"
 
 
+def cwds_of(pids):
+    """一次 lsof 批量取所有进程的 cwd(替代逐进程 fork,11 次 → 1 次)"""
+    if not pids:
+        return {}
+    out = sh(["lsof", "-a", "-p", ",".join(str(p) for p in pids), "-d", "cwd", "-Fn"])
+    res, cur = {}, None
+    for line in out.splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            cur = int(line[1:])
+        elif line.startswith("n/") and cur is not None:
+            res[cur] = line[1:]
+            cur = None
+    return res
+
+
 def discover():
     now = time.time()
+    procs = ps_sessions()
+    cwd_map = cwds_of([p["pid"] for p in procs])
+    cache = load_cache()
+    dcache = cache["digest"]
     sessions = []
-    for p in ps_sessions():
-        p["cwd"] = cwd_of(p["pid"])
+    for p in procs:
+        p["cwd"] = cwd_map.get(p["pid"]) or HOME
         started = now - etime_to_secs(p["etime"])
         if p["tool"] == "claude":
             sid, how = claude_session(p["cwd"], started, p["cmd"])
@@ -265,7 +317,7 @@ def discover():
         else:  # tier 2 agent:识别进程与 cwd,不做会话级匹配
             sid, how = "", "na"
         base = os.path.basename(p["cwd"].rstrip("/")) or "home"
-        digest, last_active = last_message(p["tool"], p["cwd"], sid) if sid else ("", 0)
+        digest, last_active = last_message(p["tool"], p["cwd"], sid, dcache) if sid else ("", 0)
         sessions.append(dict(pid=p["pid"], tty=p["tty"], cpu=p["cpu"], mem_mb=p["rss_mb"],
                              age=fmt_age(p["etime"]), tool=p["tool"],
                              tool_name=AGENTS.get(p["tool"], {}).get("name", p["tool"]),
@@ -273,6 +325,7 @@ def discover():
                              label=f"{p['tool']}@{base}",
                              digest=digest, last_active=int(last_active)))
     sessions.sort(key=lambda x: x["tty"])
+    save_cache(cache)
     return sessions
 
 
@@ -428,6 +481,8 @@ def cmd_kill_idle(dry=False):
 def cmd_history(limit=40):
     """列出最近的历史会话(含已结束的),供启动器复活"""
     items = []
+    cache = load_cache()
+    dcache = cache["digest"]
     alive_ids = {s["session_id"]: s for s in discover()}
     for d in (os.listdir(CLAUDE_DIR) if os.path.isdir(CLAUDE_DIR) else []):
         full = os.path.join(CLAUDE_DIR, d)
@@ -455,7 +510,7 @@ def cmd_history(limit=40):
     out = []
     for it in items[:limit]:
         cwd = first_line_cwd(it["path"]) or (unmunge(it["munged"]) if it["munged"] else HOME)
-        digest, _ = last_message(it["tool"], cwd, it["sid"])
+        digest, _ = last_message(it["tool"], cwd, it["sid"], dcache)
         out.append(dict(session_id=it["sid"], tool=it["tool"], cwd=cwd, digest=digest,
                         last_active=int(it["mtime"]), size_mb=round(it["size"] / 1048576, 1),
                         alive=it["sid"] in alive_ids,
