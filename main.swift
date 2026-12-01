@@ -244,6 +244,37 @@ final class HubVM: ObservableObject {
 
     var idleCount: Int { sessions.filter(\.isIdle).count }
 
+    // MARK: 全文搜索
+    @Published var searchText = ""
+    @Published var searchResults: [HistoryData.H]?
+    @Published var searching = false
+    private var searchTask: Task<Void, Never>?
+
+    func search(_ q: String) {
+        searchTask?.cancel()
+        guard !q.isEmpty else {
+            searchResults = nil
+            searching = false
+            return
+        }
+        searching = true
+        let query = q
+        searchTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 450_000_000)  // 输入防抖
+            guard !Task.isCancelled else { return }
+            let out = runHelper(["search", query])
+            await MainActor.run {
+                guard let self, self.searchText == query else { return }
+                self.searching = false
+                if let data = out.data(using: .utf8),
+                   let parsed = try? JSONDecoder().decode(HistoryData.self, from: data) {
+                    self.searchResults = parsed.sessions
+                    self.status = "🔍 「\(query)」命中 \(parsed.sessions.count) 个会话(最近 14 天)"
+                }
+            }
+        }
+    }
+
     var groupedSessions: [AgentGroup] {
         var dict: [String: [SessionData.S]] = [:]
         for s in sessions { dict[s.tool, default: []].append(s) }
@@ -826,8 +857,51 @@ struct ContentView: View {
                 }
             }
             } else {
+                // 全文搜索框
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
+                    TextField("搜索全部会话内容(最近 14 天)…", text: $vm.searchText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5))
+                        .onSubmit { vm.search(vm.searchText) }
+                        .onChange(of: vm.searchText) { vm.search($0) }
+                    if vm.searching {
+                        ProgressView().controlSize(.small)
+                    }
+                    if !vm.searchText.isEmpty {
+                        Button {
+                            vm.searchText = ""
+                            vm.search("")
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color.cardBg))
+                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.cardStroke))
+                .padding(.horizontal, 16).padding(.bottom, 10)
+
                 ScrollView {
-                    if vm.history.isEmpty {
+                    if let rs = vm.searchResults, !vm.searchText.isEmpty {
+                        LazyVStack(spacing: 8) {
+                            if rs.isEmpty {
+                                VStack(spacing: 6) {
+                                    Text("🔍").font(.system(size: 30))
+                                    Text("没有匹配「\(vm.searchText)」的会话")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.top, 50)
+                            }
+                            ForEach(rs) { h in
+                                HistoryRow(h: h, selected: vm.selectedHist == h.session_id,
+                                           onSelect: { vm.selectedHist = (vm.selectedHist == h.session_id) ? nil : h.session_id },
+                                           onResume: { vm.resume(h) })
+                            }
+                        }
+                        .padding(.horizontal, 16).padding(.bottom, 8)
+                    } else if vm.history.isEmpty {
                         VStack(spacing: 8) {
                             Text("🗂").font(.system(size: 34))
                             Text("加载中或暂无历史会话").foregroundStyle(.secondary)
