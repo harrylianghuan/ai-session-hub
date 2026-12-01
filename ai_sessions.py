@@ -67,9 +67,9 @@ AGENTS = {
 }
 
 
-def sh(cmd, timeout=15):
+def sh(cmd, timeout=15, env=None):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
         return r.stdout.strip()
     except Exception:
         return ""
@@ -325,6 +325,7 @@ def discover():
                              label=f"{p['tool']}@{base}",
                              digest=digest, last_active=int(last_active)))
     sessions.sort(key=lambda x: x["tty"])
+    cache["alive_ids"] = sorted(s["session_id"] for s in sessions if s["session_id"])
     save_cache(cache)
     return sessions
 
@@ -562,16 +563,31 @@ def cmd_search(query, days=14):
                     targets += glob.glob(os.path.join(dd, "rollout-*.jsonl"))
 
     lines_by_file = {}
-    if targets:  # 分批 grep,避免超长 argv;每文件最多 3 个匹配
-        for i in range(0, len(targets), 200):
-            out = sh(["grep", "-i", "-m", "3", "--", q] + targets[i:i + 200], timeout=25)
+    if targets:
+        # LC_ALL=C 字节模式(数倍提速)+ 固定 4 线程并行;每文件最多 3 个匹配
+        import threading
+        cenv = dict(os.environ, LC_ALL="C")
+        nb = min(4, len(targets))
+        size = (len(targets) + nb - 1) // nb
+        batches = [targets[i:i + size] for i in range(0, len(targets), size)]
+        outs = [""] * len(batches)
+
+        def run(i):
+            outs[i] = sh(["grep", "-i", "-m", "3", "--", q] + batches[i], timeout=25, env=cenv)
+
+        threads = [threading.Thread(target=run, args=(i,)) for i in range(len(batches))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        for out in outs:
             for line in out.splitlines():
                 if ":" not in line:
                     continue
                 f, content = line.split(":", 1)
                 if f.endswith(".jsonl"):
                     lines_by_file.setdefault(f, []).append(content)
-    alive_ids = {s["session_id"] for s in discover() if s["session_id"]}
+    alive_ids = set(load_cache().get("alive_ids", []))  # 走 5s 刷新写的缓存,省一次 discover
     results = []
     for f, contents in lines_by_file.items():
         if CLAUDE_DIR in f:
@@ -587,7 +603,7 @@ def cmd_search(query, days=14):
             st = os.stat(f)
         except OSError:
             continue
-        snippet = ""
+        snippet, hl = "", None
         for content in contents:
             try:
                 obj = json.loads(content)
@@ -597,11 +613,16 @@ def cmd_search(query, days=14):
             p = text.lower().find(q.lower())
             if text and p >= 0:
                 start = max(0, p - 30)
-                snippet = ("…" if start > 0 else "") + text[start:start + 90] + "…"
+                before = ("…" if start > 0 else "") + text[start:p]
+                match = text[p:p + len(q)]
+                after = text[p + len(q):p + len(q) + 60] + "…"
+                snippet = before + match + after
+                hl = [["t", before], ["h", match], ["t", after]]
                 break
         cwd = first_line_cwd(f) or (unmunge(munged) if munged else HOME)
         results.append(dict(session_id=sid, tool=tool, cwd=cwd,
                             digest=snippet or "(命中该会话)",
+                            hl=hl,
                             last_active=int(st.st_mtime), size_mb=round(st.st_size / 1048576, 1),
                             alive=sid in alive_ids,
                             label=f"{tool}@{os.path.basename(cwd.rstrip('/')) or 'home'}"))
