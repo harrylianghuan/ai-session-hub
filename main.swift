@@ -84,7 +84,7 @@ func backendScriptPath() -> String {
 func runHelper(_ args: [String]) -> String {
     let task = Process()
     task.executableURL = URL(fileURLWithPath: pythonPath())
-    task.arguments = [backendScriptPath()] + args
+    task.arguments = ["-S", backendScriptPath()] + args
     let pipe = Pipe()
     task.standardOutput = pipe
     task.standardError = Pipe()
@@ -112,10 +112,19 @@ final class HubVM: ObservableObject {
     @Published var activeTool = ""
     @Published var activeHistTool = ""
     private var busy = false
+    private var lastRaw = ""
+    private var tick = 0
 
     private init() {
+        // 前台 5s 刷新;应用处于后台时降频到 ~30s,几乎零开销
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
-            Task { @MainActor in HubVM.shared.refresh() }
+            Task { @MainActor in
+                let vm = HubVM.shared
+                vm.tick += 1
+                if NSApp.isActive || vm.tick % 6 == 0 {
+                    vm.refresh()
+                }
+            }
         }
     }
 
@@ -127,6 +136,8 @@ final class HubVM: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
+                if out == self.lastRaw, !out.isEmpty { return }  // 数据无变化 → 跳过 UI 重建
+                self.lastRaw = out
                 guard let data = out.data(using: .utf8),
                       let parsed = try? JSONDecoder().decode(SessionData.self, from: data) else {
                     self.status = "❌ 后端异常: \(out.prefix(120))"
@@ -369,14 +380,25 @@ struct ToolBadge: View {
     }
 }
 
-/// 官方品牌标识(.Resources/icons/*.svg);缺失时回退字母徽章
+/// 官方品牌标识(.Resources/icons/*.svg);NSImage 静态缓存,避免每次刷新重复解析 SVG
 struct AgentLogo: View {
     let tool: String
     var size: CGFloat = 36
+
+    private static let cache = NSCache<NSString, NSImage>()
+
+    private static func cachedImage(_ tool: String) -> NSImage? {
+        let key: NSString = (agentMeta(tool).logo ?? "") as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        guard let logo = agentMeta(tool).logo,
+              let url = Bundle.main.resourceURL?.appendingPathComponent("icons/\(logo).svg"),
+              let img = NSImage(contentsOf: url) else { return nil }
+        cache.setObject(img, forKey: key)
+        return img
+    }
+
     var body: some View {
-        let key = agentMeta(tool).logo ?? ""
-        if let url = Bundle.main.resourceURL?.appendingPathComponent("icons/\(key).svg"),
-           let img = NSImage(contentsOf: url) {
+        if let img = Self.cachedImage(tool) {
             Image(nsImage: img)
                 .resizable()
                 .interpolation(.high)
