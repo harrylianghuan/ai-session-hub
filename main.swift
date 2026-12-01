@@ -44,6 +44,7 @@ struct HistoryData: Decodable {
         let tool: String
         let cwd: String
         let digest: String?
+        let hl: [[String]]?   // 搜索结果的结构化高亮片段 [["t",前文],["h",关键词],["t",后文]]
         let last_active: Double
         let size_mb: Double
         let alive: Bool
@@ -546,10 +547,14 @@ struct HistoryRow: View {
                         .font(.system(size: 10))
                         .foregroundStyle(h.alive ? Color.ok : Color(white: 0.45))
                 }
-                Text((h.digest ?? "").isEmpty ? "(无摘要)" : h.digest!)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary.opacity(0.85))
-                    .lineLimit(1).truncationMode(.tail)
+                if let hl = h.hl, !hl.isEmpty {
+                    HighlightedText(parts: hl)
+                } else {
+                    Text((h.digest ?? "").isEmpty ? "(无摘要)" : h.digest!)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary.opacity(0.85))
+                        .lineLimit(1).truncationMode(.tail)
+                }
                 Text("📁 \(h.cwd) · 记录 \(String(format: "%.1f", h.size_mb)) MB")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
@@ -782,6 +787,22 @@ struct HistCompactRow: View {
         .onTapGesture { onSelect() }
         .onTapGesture(count: 2) { onResume() }
         .onHover { hover = $0 }
+    }
+}
+
+/// 搜索结果高亮文本:t 段灰、h 段橙加粗
+struct HighlightedText: View {
+    let parts: [[String]]
+    var body: some View {
+        parts.reduce(Text("")) { acc, part in
+            guard part.count > 1 else { return acc }
+            let t = Text(part[1])
+            return acc + (part[0] == "h"
+                            ? t.foregroundStyle(Color.claude).bold()
+                            : t.foregroundStyle(Color.secondary.opacity(0.85)))
+        }
+        .font(.system(size: 11))
+        .lineLimit(1).truncationMode(.tail)
     }
 }
 
