@@ -790,7 +790,7 @@ struct HistCompactRow: View {
     }
 }
 
-/// 搜索结果高亮文本:t 段灰、h 段橙加粗
+/// 搜索结果高亮文本:t 段灰、h 段橙加粗(Text.foregroundColor 兼容 macOS 13)
 struct HighlightedText: View {
     let parts: [[String]]
     var body: some View {
@@ -798,8 +798,8 @@ struct HighlightedText: View {
             guard part.count > 1 else { return acc }
             let t = Text(part[1])
             return acc + (part[0] == "h"
-                            ? t.foregroundStyle(Color.claude).bold()
-                            : t.foregroundStyle(Color.secondary.opacity(0.85)))
+                            ? t.foregroundColor(Color.claude).bold()
+                            : t.foregroundColor(Color.secondary.opacity(0.85)))
         }
         .font(.system(size: 11))
         .lineLimit(1).truncationMode(.tail)
