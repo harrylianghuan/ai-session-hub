@@ -1,0 +1,16 @@
+# 会话快照 —— 含个人路径 / 项目名 / 会话ID / 对话摘要,严禁发布
+snapshots/
+
+# 编译产物
+AISessionHub
+*.app
+build/
+
+# 原始下载的图标目录(只发布 resources/icons 下的染色成品)
+/icons/
+
+# macOS
+.DS_Store
+
+# 调试脚本
+*.log

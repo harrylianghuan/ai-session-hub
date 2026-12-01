@@ -1,0 +1,963 @@
+// AI Session Hub v2 — SwiftUI 深色版
+// 管理 iTerm2 里的 claude / codex 会话:实时资源占用 / 一键保存 / 一键恢复
+
+import SwiftUI
+import AppKit
+
+// MARK: - 数据层
+
+struct SessionData: Decodable {
+    struct S: Decodable, Identifiable {
+        let pid: Int
+        let tty: String
+        let cpu: Double
+        let mem_mb: Double
+        let age: String
+        let tool: String
+        let session_id: String
+        let match: String
+        let cwd: String
+        let label: String
+        let digest: String?
+        let last_active: Double?
+        var id: Int { pid }
+        var isIdle: Bool {
+            guard let la = last_active, la > 0 else { return false }
+            return Date().timeIntervalSince1970 - la > 86400
+        }
+        var idleDays: Double {
+            max(0, Date().timeIntervalSince1970 - (last_active ?? 0)) / 86400
+        }
+    }
+    struct T: Decodable {
+        let count: Int
+        let cpu: Double
+        let mem_mb: Double
+    }
+    let sessions: [S]
+    let totals: T
+}
+
+struct HistoryData: Decodable {
+    struct H: Decodable, Identifiable {
+        let session_id: String
+        let tool: String
+        let cwd: String
+        let digest: String?
+        let last_active: Double
+        let size_mb: Double
+        let alive: Bool
+        let label: String
+        var id: String { session_id }
+    }
+    let sessions: [H]
+}
+
+func fmtAgo(_ ts: Double) -> String {
+    let s = Date().timeIntervalSince1970 - ts
+    if s < 3600 { return "\(Int(s / 60))m 前" }
+    if s < 86400 { return String(format: "%.1fh 前", s / 3600) }
+    return String(format: "%.1fd 前", s / 86400)
+}
+
+func pythonPath() -> String {
+    let candidates = [
+        "/opt/homebrew/bin/python3.13",
+        "/opt/homebrew/bin/python3.11",
+        "/opt/homebrew/bin/python3",
+        "/Library/Developer/CommandLineTools/usr/bin/python3",
+        "/usr/bin/python3",
+    ]
+    return candidates.first { FileManager.default.fileExists(atPath: $0) } ?? "/usr/bin/python3"
+}
+
+let scriptPath = NSHomeDirectory() + "/ai-session-manager/ai_sessions.py"
+
+@discardableResult
+func runHelper(_ args: [String]) -> String {
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: pythonPath())
+    task.arguments = [scriptPath] + args
+    let pipe = Pipe()
+    task.standardOutput = pipe
+    task.standardError = Pipe()
+    do {
+        try task.run()
+        task.waitUntilExit()
+    } catch {
+        return "[!] 后端启动失败: \(error.localizedDescription)"
+    }
+    return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+}
+
+// MARK: - 视图模型
+
+@MainActor
+final class HubVM: ObservableObject {
+    static let shared = HubVM()
+    @Published var sessions: [SessionData.S] = []
+    @Published var totals = SessionData.T(count: 0, cpu: 0, mem_mb: 0)
+    @Published var status = "加载中…"
+    @Published var selectedPid: Int?
+    @Published var loading = false
+    @Published var history: [HistoryData.H] = []
+    @Published var selectedHist: String?
+    @Published var activeTool = ""
+    @Published var activeHistTool = ""
+    private var busy = false
+
+    private init() {
+        Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
+            Task { @MainActor in HubVM.shared.refresh() }
+        }
+    }
+
+    func refresh() {
+        guard !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let out = runHelper(["list"])
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                guard let data = out.data(using: .utf8),
+                      let parsed = try? JSONDecoder().decode(SessionData.self, from: data) else {
+                    self.status = "❌ 后端异常: \(out.prefix(120))"
+                    return
+                }
+                self.sessions = parsed.sessions
+                self.totals = parsed.totals
+                if self.activeTool.isEmpty || !parsed.sessions.contains(where: { $0.tool == self.activeTool }) {
+                    self.activeTool = self.groupedSessions.first?.tool ?? ""
+                }
+                if let sel = self.selectedPid, !parsed.sessions.contains(where: { $0.pid == sel }) {
+                    self.selectedPid = nil
+                }
+                self.status = "每 5s 自动刷新 · 双击行复制会话 ID"
+            }
+        }
+    }
+
+    func save() {
+        status = "💾 正在保存快照…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let out = runHelper(["save"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async {
+                self?.status = out.hasPrefix("/") ? "✅ 快照已保存 → \(out)" : "❌ 保存失败: \(out)"
+            }
+        }
+    }
+
+    func restore(useTmux: Bool) {
+        status = useTmux ? "▶️ 正在恢复到 tmux…" : "▶️ 正在恢复(将激活 iTerm2)…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let out = runHelper(useTmux ? ["restore", "--tmux"] : ["restore"])
+            DispatchQueue.main.async {
+                self?.status = out.isEmpty ? "✅ 恢复完成" : String(out.suffix(200))
+                self?.refresh()
+            }
+        }
+    }
+
+    func newInTmux(tool: String, cwd: String) {
+        status = "➕ 正在 tmux 中新建 \(tool) 会话…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let out = runHelper(["new", tool, cwd])
+            DispatchQueue.main.async {
+                self?.status = out.isEmpty ? "✅ 已新建" : String(out.suffix(200))
+                self?.refresh()
+            }
+        }
+    }
+
+    func terminate(_ s: SessionData.S) {
+        status = "正在结束 \(s.label)…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let out = runHelper(["kill", String(s.pid)])
+            DispatchQueue.main.async {
+                self?.status = out.isEmpty ? "已发送结束信号 → \(s.label)" : out
+                self?.refresh()
+            }
+        }
+    }
+
+    func copyId(_ s: SessionData.S) {
+        guard !s.session_id.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(s.session_id, forType: .string)
+        status = "📋 已复制 \(s.label) 的会话 ID"
+    }
+
+    func loadHistory() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let out = runHelper(["history"])
+            DispatchQueue.main.async {
+                guard let self,
+                      let data = out.data(using: .utf8),
+                      let parsed = try? JSONDecoder().decode(HistoryData.self, from: data) else { return }
+                self.history = parsed.sessions
+                if self.activeHistTool.isEmpty || !parsed.sessions.contains(where: { $0.tool == self.activeHistTool }) {
+                    self.activeHistTool = self.groupedHistory.first?.tool ?? ""
+                }
+            }
+        }
+    }
+
+    func killIdle() {
+        status = "♻️ 正在回收闲置会话…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let out = runHelper(["kill-idle"])
+            DispatchQueue.main.async {
+                self?.status = out.isEmpty ? "✅ 完成" : String(out.suffix(300))
+                self?.refresh()
+            }
+        }
+    }
+
+    func resume(_ h: HistoryData.H) {
+        status = "▶️ 正在复活 \(h.label)…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let out = runHelper(["resume", h.tool, h.cwd, h.session_id])
+            DispatchQueue.main.async {
+                self?.status = out.isEmpty ? "✅ 已在 iTerm2 打开" : String(out.suffix(200))
+            }
+        }
+    }
+
+    var idleCount: Int { sessions.filter(\.isIdle).count }
+
+    var groupedSessions: [AgentGroup] {
+        var dict: [String: [SessionData.S]] = [:]
+        for s in sessions { dict[s.tool, default: []].append(s) }
+        let order = ["claude", "codex", "gemini", "opencode", "amp", "cursor-agent",
+                     "copilot", "qwen", "aider", "crush", "goose"]
+        return dict
+            .map { AgentGroup(tool: $0.key, sessions: $0.value.sorted { $0.cpu > $1.cpu }) }
+            .sorted { (order.firstIndex(of: $0.tool) ?? 99) < (order.firstIndex(of: $1.tool) ?? 99) }
+    }
+
+    var groupedHistory: [HGroup] {
+        var dict: [String: [HistoryData.H]] = [:]
+        for h in history { dict[h.tool, default: []].append(h) }
+        let order = ["claude", "codex", "gemini", "opencode", "amp", "cursor-agent",
+                     "copilot", "qwen", "aider", "crush", "goose"]
+        return dict
+            .map { HGroup(tool: $0.key, items: $0.value) }
+            .sorted { (order.firstIndex(of: $0.tool) ?? 99) < (order.firstIndex(of: $1.tool) ?? 99) }
+    }
+}
+
+// MARK: - 配色与小组件
+
+extension Color {
+    static let bgDeep = Color(red: 0.09, green: 0.10, blue: 0.13)
+    static let cardBg = Color.white.opacity(0.055)
+    static let cardStroke = Color.white.opacity(0.09)
+    static let claude = Color(red: 0.85, green: 0.47, blue: 0.34)   // Claude 官方橙 #D97757
+    static let codex = Color(red: 0.95, green: 0.94, blue: 0.93)    // OpenAI 标识,深色 UI 用暖白
+    static let ok = Color(red: 0.35, green: 0.82, blue: 0.45)
+    static let warn = Color(red: 0.95, green: 0.70, blue: 0.25)
+    static let danger = Color(red: 0.92, green: 0.35, blue: 0.35)
+
+    static func load(_ ratio: Double) -> Color {
+        ratio > 0.55 ? .danger : (ratio > 0.25 ? .warn : .ok)
+    }
+}
+
+// Agent 元信息注册表(与后端 AGENTS 对应);logo = Resources/icons 里的官方标识 SVG
+let AGENT_META: [String: (name: String, color: Color, letter: String, logo: String?)] = [
+    "claude": ("Claude Code", .claude, "C", "claude"),
+    "codex": ("Codex CLI", .codex, "X", "codex"),
+    "gemini": ("Gemini CLI", Color(red: 0.48, green: 0.62, blue: 0.96), "G", "gemini"),
+    "opencode": ("OpenCode", Color(red: 0.62, green: 0.42, blue: 0.92), "O", nil),
+    "amp": ("Amp", Color(red: 0.92, green: 0.48, blue: 0.72), "A", nil),
+    "cursor-agent": ("Cursor Agent", Color(red: 0.42, green: 0.82, blue: 0.45), "Cu", nil),
+    "copilot": ("Copilot CLI", Color(red: 0.55, green: 0.55, blue: 0.62), "⌘", nil),
+    "qwen": ("Qwen Code", Color(red: 0.75, green: 0.48, blue: 0.30), "Q", nil),
+    "aider": ("Aider", Color(red: 0.88, green: 0.62, blue: 0.20), "Ai", nil),
+    "crush": ("Crush", Color(red: 0.55, green: 0.85, blue: 0.75), "Kr", nil),
+    "goose": ("Goose", Color(red: 0.92, green: 0.76, blue: 0.30), "Go", nil),
+]
+
+func agentMeta(_ tool: String) -> (name: String, color: Color, letter: String, logo: String?) {
+    AGENT_META[tool] ?? (tool, Color(white: 0.55), "?", nil)
+}
+
+struct StatCard: View {
+    let value: String
+    let label: String
+    let tint: Color
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value)
+                .font(.system(size: 22, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 11).fill(Color.cardBg))
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color.cardStroke))
+    }
+}
+
+struct LoadBar: View {
+    let ratio: Color
+    let width: Double
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.08))
+                Capsule().fill(ratio)
+                    .frame(width: max(3, min(1, width) * g.size.width))
+            }
+        }
+        .frame(height: 4)
+    }
+}
+
+struct HubButtonStyle: ButtonStyle {
+    let tint: Color
+    let filled: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .medium))
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background {
+                if filled {
+                    RoundedRectangle(cornerRadius: 9).fill(
+                        LinearGradient(colors: [tint.opacity(0.9), tint.opacity(0.62)],
+                                       startPoint: .top, endPoint: .bottom))
+                } else {
+                    RoundedRectangle(cornerRadius: 9).fill(tint.opacity(0.10))
+                }
+            }
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(tint.opacity(filled ? 0 : 0.45)))
+            .foregroundStyle(filled ? Color.black.opacity(0.85) : tint)
+            .contentShape(RoundedRectangle(cornerRadius: 9))
+            .opacity(configuration.isPressed ? 0.72 : 1)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+    }
+}
+
+// MARK: - 会话行
+
+struct ToolBadge: View {
+    let tool: String
+    var size: CGFloat = 40
+    var body: some View {
+        let meta = agentMeta(tool)
+        ZStack {
+            RoundedRectangle(cornerRadius: size / 5)
+                .fill(LinearGradient(colors: [meta.color, meta.color.opacity(0.65)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: size, height: size)
+            Text(meta.letter)
+                .font(.system(size: size * 0.42, weight: .bold, design: .rounded))
+                .foregroundStyle(.black.opacity(0.85))
+        }
+    }
+}
+
+/// 官方品牌标识(.Resources/icons/*.svg);缺失时回退字母徽章
+struct AgentLogo: View {
+    let tool: String
+    var size: CGFloat = 36
+    var body: some View {
+        let key = agentMeta(tool).logo ?? ""
+        if let url = Bundle.main.resourceURL?.appendingPathComponent("icons/\(key).svg"),
+           let img = NSImage(contentsOf: url) {
+            Image(nsImage: img)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: size, height: size)
+        } else {
+            ToolBadge(tool: tool, size: size)
+        }
+    }
+}
+
+struct SessionRow: View {
+    let s: SessionData.S
+    let selected: Bool
+    let onSelect: () -> Void
+    let onCopy: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AgentLogo(tool: s.tool, size: 34)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(s.label).font(.system(size: 13, weight: .semibold))
+                    Text("终端 " + s.tty)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Capsule().fill(Color.white.opacity(0.06)))
+                    if s.match == "none" {
+                        Text("未识别")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color.danger)
+                    }
+                    if s.isIdle {
+                        Text(String(format: "闲置 %.1f 天", s.idleDays))
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color.warn)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.warn.opacity(0.12)))
+                    }
+                }
+                if let d = s.digest, !d.isEmpty {
+                    Text(d)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary.opacity(0.85))
+                        .lineLimit(1).truncationMode(.tail)
+                        .padding(.vertical, 1)
+                }
+                HStack(spacing: 6) {
+                    Text(s.session_id.isEmpty ? "—" : s.session_id.prefix(8) + "…" + s.session_id.suffix(4))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Text("·").foregroundStyle(.tertiary)
+                    Text(s.cwd)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 5) {
+                HStack(spacing: 6) {
+                    LoadBar(ratio: Color.load(s.cpu / 100), width: s.cpu / 100).frame(width: 56)
+                    Text("CPU " + String(format: "%.1f%%", s.cpu))
+                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                        .foregroundStyle(s.cpu > 30 ? Color.danger : (s.cpu > 10 ? Color.warn : .primary))
+                        .frame(width: 76, alignment: .trailing)
+                }
+                HStack(spacing: 6) {
+                    Text("进程号 \(s.pid)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                    Text("内存 " + String(format: "%.0f MB", s.mem_mb))
+                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                        .foregroundStyle(s.mem_mb > 200 ? Color.warn : .secondary)
+                        .frame(width: 92, alignment: .trailing)
+                }
+            }
+            Text("⏱ " + s.age)
+                .font(.system(size: 11, design: .rounded))
+                .foregroundStyle(.tertiary)
+                .frame(width: 56, alignment: .trailing)
+        }
+        .padding(.horizontal, 13).padding(.vertical, 9)
+        .background {
+            RoundedRectangle(cornerRadius: 12)
+                .fill(selected ? Color.claude.opacity(0.10) : (hover ? Color.cardBg : Color.cardBg.opacity(0.5)))
+        }
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(
+            selected ? Color.claude.opacity(0.45) : Color.cardStroke.opacity(0.6)))
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .onTapGesture { onSelect() }
+        .onTapGesture(count: 2) { onCopy() }
+        .onHover { hover = $0 }
+    }
+}
+
+// MARK: - 历史会话行
+
+struct HistoryRow: View {
+    let h: HistoryData.H
+    let selected: Bool
+    let onSelect: () -> Void
+    let onResume: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AgentLogo(tool: h.tool, size: 34).opacity(h.alive ? 1 : 0.45)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(h.label).font(.system(size: 13, weight: .semibold))
+                    Text(h.alive ? "🟢 运行中" : "⚪ 已结束")
+                        .font(.system(size: 10))
+                        .foregroundStyle(h.alive ? Color.ok : Color(white: 0.45))
+                }
+                Text((h.digest ?? "").isEmpty ? "(无摘要)" : h.digest!)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary.opacity(0.85))
+                    .lineLimit(1).truncationMode(.tail)
+                Text("📁 \(h.cwd) · 记录 \(String(format: "%.1f", h.size_mb)) MB")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            Spacer(minLength: 8)
+            Text("活动 " + fmtAgo(h.last_active))
+                .font(.system(size: 11, design: .rounded))
+                .foregroundStyle(.tertiary)
+                .frame(width: 96, alignment: .trailing)
+        }
+        .padding(.horizontal, 13).padding(.vertical, 9)
+        .background {
+            RoundedRectangle(cornerRadius: 12)
+                .fill(selected ? Color.claude.opacity(0.10) : (hover ? Color.cardBg : Color.cardBg.opacity(0.5)))
+        }
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(
+            selected ? Color.claude.opacity(0.45) : Color.cardStroke.opacity(0.6)))
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .onTapGesture { onSelect() }
+        .onTapGesture(count: 2) { onResume() }
+        .onHover { hover = $0 }
+    }
+}
+
+// MARK: - Agent 选项卡
+
+struct AgentChips: View {
+    let items: [(tool: String, count: Int)]
+    @Binding var active: String
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(items, id: \.tool) { item in
+                    let meta = agentMeta(item.tool)
+                    let on = active == item.tool
+                    Button {
+                        active = item.tool
+                    } label: {
+                        HStack(spacing: 7) {
+                            AgentLogo(tool: item.tool, size: 19)
+                            Text(meta.name)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(on ? meta.color : .primary)
+                            Text("\(item.count)")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(on ? meta.color : .secondary)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Capsule().fill(on ? meta.color.opacity(0.18) : Color.white.opacity(0.07)))
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 8)
+                            .fill(on ? meta.color.opacity(0.16) : Color.white.opacity(0.04)))
+                        .overlay(RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(on ? meta.color : Color.white.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// MARK: - Agent 分列布局
+
+struct AgentGroup {
+    let tool: String
+    let sessions: [SessionData.S]
+}
+
+struct HGroup {
+    let tool: String
+    let items: [HistoryData.H]
+}
+
+struct AgentColumn: View {
+    let tool: String
+    let sessions: [SessionData.S]
+    let selectedPid: Int?
+    let onSelect: (Int) -> Void
+    let onCopy: (SessionData.S) -> Void
+
+    var body: some View {
+        let meta = agentMeta(tool)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                ToolBadge(tool: tool, size: 26)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(meta.name).font(.system(size: 12, weight: .bold))
+                    Text("\(sessions.count) 会话 · \(String(format: "%.0f", sessions.reduce(0) { $0 + $1.mem_mb })) MB")
+                        .font(.system(size: 10)).foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 2)
+            ForEach(sessions) { s in
+                CompactRow(s: s, selected: selectedPid == s.pid,
+                           onSelect: { onSelect(s.pid) }, onCopy: { onCopy(s) })
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.03)))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(meta.color.opacity(0.22)))
+    }
+}
+
+struct CompactRow: View {
+    let s: SessionData.S
+    let selected: Bool
+    let onSelect: () -> Void
+    let onCopy: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(s.label.replacingOccurrences(of: s.tool + "@", with: ""))
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text(String(format: "%.1f%%", s.cpu))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(s.cpu > 30 ? Color.danger : (s.cpu > 10 ? Color.warn : .primary))
+                Text(String(format: "%.0fM", s.mem_mb))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(s.mem_mb > 200 ? Color.warn : .secondary)
+            }
+            if let d = s.digest, !d.isEmpty {
+                Text(d)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary.opacity(0.8))
+                    .lineLimit(1).truncationMode(.tail)
+            }
+            HStack(spacing: 6) {
+                Text(s.tty).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.tertiary)
+                Text(s.age).font(.system(size: 9.5)).foregroundStyle(.tertiary)
+                if s.isIdle {
+                    Text(String(format: "闲置%.0f天", s.idleDays))
+                        .font(.system(size: 9.5)).foregroundStyle(Color.warn)
+                }
+                if s.match == "none" {
+                    Text("未识别").font(.system(size: 9.5)).foregroundStyle(Color.danger)
+                }
+                Spacer()
+                Text("PID \(s.pid)").font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 9).fill(
+            selected ? Color.claude.opacity(0.12) : (hover ? Color.white.opacity(0.05) : Color.white.opacity(0.025))))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(
+            selected ? Color.claude.opacity(0.4) : Color.clear))
+        .contentShape(RoundedRectangle(cornerRadius: 9))
+        .onTapGesture { onSelect() }
+        .onTapGesture(count: 2) { onCopy() }
+        .onHover { hover = $0 }
+    }
+}
+
+struct HistoryColumn: View {
+    let tool: String
+    let items: [HistoryData.H]
+    let selectedHist: String?
+    let onSelect: (String) -> Void
+    let onResume: (HistoryData.H) -> Void
+
+    var body: some View {
+        let meta = agentMeta(tool)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                ToolBadge(tool: tool, size: 26)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(meta.name).font(.system(size: 12, weight: .bold))
+                    Text("最近 \(items.count) 个会话")
+                        .font(.system(size: 10)).foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 2)
+            ForEach(items) { h in
+                HistCompactRow(h: h, selected: selectedHist == h.session_id,
+                               onSelect: { onSelect(h.session_id) }, onResume: { onResume(h) })
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.03)))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(meta.color.opacity(0.22)))
+    }
+}
+
+struct HistCompactRow: View {
+    let h: HistoryData.H
+    let selected: Bool
+    let onSelect: () -> Void
+    let onResume: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(h.alive ? "🟢" : "⚪")
+                Text(h.label.replacingOccurrences(of: h.tool + "@", with: ""))
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text(fmtAgo(h.last_active))
+                    .font(.system(size: 10, design: .rounded))
+                    .foregroundStyle(.tertiary)
+            }
+            if let d = h.digest, !d.isEmpty {
+                Text(d)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary.opacity(0.8))
+                    .lineLimit(1).truncationMode(.tail)
+            }
+            Text("\(h.cwd) · \(String(format: "%.1f", h.size_mb)) MB")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 9).fill(
+            selected ? Color.claude.opacity(0.12) : (hover ? Color.white.opacity(0.05) : Color.white.opacity(0.025))))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(
+            selected ? Color.claude.opacity(0.4) : Color.clear))
+        .contentShape(RoundedRectangle(cornerRadius: 9))
+        .onTapGesture { onSelect() }
+        .onTapGesture(count: 2) { onResume() }
+        .onHover { hover = $0 }
+    }
+}
+
+// MARK: - 主界面
+
+struct ContentView: View {
+    @ObservedObject private var vm = HubVM.shared
+    @State private var killTarget: SessionData.S?
+    @State private var restoring = false
+    @State private var killIdleConfirm = false
+    @State private var tab = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 顶部:标题 + 状态
+            HStack {
+                HStack(spacing: 8) {
+                    Circle().fill(Color.ok).frame(width: 7, height: 7)
+                        .shadow(color: Color.ok.opacity(0.8), radius: 3)
+                    Text("AI Session Hub")
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                }
+                Spacer()
+                Text(vm.status)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle
+                    )
+            }
+            .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 12)
+
+            Picker("", selection: $tab) {
+                Text("运行中").tag(0)
+                Text("历史会话").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16).padding(.bottom, 10)
+
+            if tab == 0 {
+            // 汇总卡片
+            HStack(spacing: 10) {
+                StatCard(value: "\(vm.totals.count)", label: "活跃会话", tint: .primary)
+                StatCard(value: String(format: "%.1f%%", vm.totals.cpu), label: "合计 CPU",
+                         tint: Color.load(vm.totals.cpu / 400))
+                StatCard(value: String(format: "%.0f MB", vm.totals.mem_mb), label: "合计内存",
+                         tint: vm.totals.mem_mb > 1500 ? .warn : .primary)
+            }
+            .padding(.horizontal, 16).padding(.bottom, 10)
+
+            if !vm.sessions.isEmpty {
+                AgentChips(items: vm.groupedSessions.map { ($0.tool, $0.sessions.count) },
+                           active: $vm.activeTool)
+                    .padding(.bottom, 10)
+            }
+
+            // 会话列表(当前选中的 agent)
+            ScrollView {
+                if vm.sessions.isEmpty {
+                    VStack(spacing: 8) {
+                        Text("🫧").font(.system(size: 34))
+                        Text("当前没有终端 AI 会话").foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 60)
+                } else {
+                    LazyVStack(spacing: 8) {
+                        ForEach(vm.sessions.filter { $0.tool == vm.activeTool }) { s in
+                            SessionRow(s: s, selected: vm.selectedPid == s.pid,
+                                       onSelect: { vm.selectedPid = (vm.selectedPid == s.pid) ? nil : s.pid },
+                                       onCopy: { vm.copyId(s) })
+                        }
+                    }
+                    .padding(.horizontal, 16).padding(.bottom, 8)
+                }
+            }
+            } else {
+                ScrollView {
+                    if vm.history.isEmpty {
+                        VStack(spacing: 8) {
+                            Text("🗂").font(.system(size: 34))
+                            Text("加载中或暂无历史会话").foregroundStyle(.secondary)
+                        }
+                        .padding(.top, 60)
+                    } else {
+                        if !vm.history.isEmpty {
+                            AgentChips(items: vm.groupedHistory.map { ($0.tool, $0.items.count) },
+                                       active: $vm.activeHistTool)
+                                .padding(.bottom, 10)
+                        }
+                        LazyVStack(spacing: 8) {
+                            ForEach(vm.history.filter { $0.tool == vm.activeHistTool }) { h in
+                                HistoryRow(h: h, selected: vm.selectedHist == h.session_id,
+                                           onSelect: { vm.selectedHist = (vm.selectedHist == h.session_id) ? nil : h.session_id },
+                                           onResume: { vm.resume(h) })
+                            }
+                        }
+                        .padding(.horizontal, 16).padding(.bottom, 8)
+                    }
+                }
+            }
+
+            Divider().overlay(Color.cardStroke).padding(.top, 4)
+
+            // 底部按钮
+            HStack(spacing: 10) {
+                if tab == 0 {
+                Menu {
+                    Button("新建 claude 会话(tmux)") { newSession("claude") }
+                    Button("新建 codex 会话(tmux)") { newSession("codex") }
+                } label: {
+                    Label("新建会话", systemImage: "plus")
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 9).fill(Color.white.opacity(0.08)))
+                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.white.opacity(0.18)))
+                        .contentShape(RoundedRectangle(cornerRadius: 9))
+                }
+                .fixedSize()
+                Button { vm.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                    .buttonStyle(HubButtonStyle(tint: Color(white: 0.78), filled: false))
+                Spacer()
+                Button { killIdleConfirm = true } label: { Label("回收闲置", systemImage: "trash") }
+                    .buttonStyle(HubButtonStyle(tint: .warn, filled: false))
+                    .disabled(vm.idleCount == 0)
+                Button { killConfirm() } label: { Label("结束选中", systemImage: "stop.circle") }
+                    .buttonStyle(HubButtonStyle(tint: .danger, filled: false))
+                    .disabled(vm.selectedPid == nil)
+                Button { vm.save() } label: { Label("保存快照", systemImage: "internaldrive.fill") }
+                    .buttonStyle(HubButtonStyle(tint: .codex, filled: true))
+                Button { restoring = true } label: { Label("一键恢复全部", systemImage: "play.fill") }
+                    .buttonStyle(HubButtonStyle(tint: .claude, filled: true))
+                } else {
+                    Button { vm.loadHistory() } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                        .buttonStyle(HubButtonStyle(tint: Color(white: 0.78), filled: false))
+                    Spacer()
+                    Button { resumeSelected() } label: { Label("复活选中会话", systemImage: "arrow.uturn.backward.circle.fill") }
+                        .buttonStyle(HubButtonStyle(tint: .claude, filled: true))
+                        .disabled(vm.selectedHist == nil)
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+        }
+        .background(Color.bgDeep.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .frame(minWidth: 880, minHeight: 540)
+        .alert("一键恢复全部会话?", isPresented: $restoring) {
+            Button("恢复到 iTerm2") { vm.restore(useTmux: false) }
+            Button("恢复到 tmux(现场不中断)", role: .destructive) { vm.restore(useTmux: true) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("按最近快照恢复全部会话。tmux 模式需要已安装 tmux(brew install tmux),之后重启 iTerm2 完全无感")
+        }
+        .alert("结束这个会话?", isPresented: Binding(
+            get: { killTarget != nil }, set: { if !$0 { killTarget = nil } })) {
+            Button("结束", role: .destructive) {
+                if let t = killTarget { vm.terminate(t) }
+                killTarget = nil
+            }
+            Button("取消", role: .cancel) { killTarget = nil }
+        } message: {
+            Text(killTarget.map { "\($0.label) · PID \($0.pid)\n对话历史已落盘,之后可一键恢复拉回" } ?? "")
+        }
+        .alert("回收闲置会话?", isPresented: $killIdleConfirm) {
+            Button("回收", role: .destructive) { vm.killIdle() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将结束 \(vm.idleCount) 个超过 24 小时没有新消息的会话,释放内存;历史已落盘,可从「历史会话」随时复活")
+        }
+        .onAppear { vm.refresh() }
+        .onChange(of: tab) { newValue in
+            if newValue == 1 { vm.loadHistory() }
+        }
+    }
+
+    private func resumeSelected() {
+        guard let sid = vm.selectedHist,
+              let h = vm.history.first(where: { $0.session_id == sid }) else { return }
+        vm.resume(h)
+    }
+
+    private func killConfirm() {
+        guard let pid = vm.selectedPid,
+              let s = vm.sessions.first(where: { $0.pid == pid }) else { return }
+        killTarget = s
+    }
+
+    private func newSession(_ tool: String) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.message = "选择新 \(tool) 会话的工作目录"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        vm.newInTmux(tool: tool, cwd: url.path)
+    }
+}
+
+// MARK: - 启动
+
+@main
+struct HubApp: App {
+    var body: some Scene {
+        WindowGroup(id: "main") {
+            ContentView()
+        }
+        .defaultSize(width: 960, height: 620)
+        MenuBarExtra {
+            MenuBarContent()
+        } label: {
+            MenuBarLabel()
+        }
+    }
+}
+
+struct MenuBarLabel: View {
+    @ObservedObject private var vm = HubVM.shared
+    var body: some View {
+        Image(systemName: vm.totals.mem_mb > 1500 ? "exclamationmark.triangle.fill" : "sparkles.rectangle.stack")
+    }
+}
+
+struct MenuBarContent: View {
+    @ObservedObject private var vm = HubVM.shared
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Text("🤖 \(vm.totals.count) 会话 · CPU \(String(format: "%.1f", vm.totals.cpu))% · 内存 \(String(format: "%.0f", vm.totals.mem_mb)) MB")
+        if vm.totals.mem_mb > 1500 {
+            Text("⚠️ AI 会话内存超水位,建议回收闲置")
+        }
+        Divider()
+        Button("打开主窗口") {
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        Button("保存快照") { vm.save() }
+        Button("回收闲置会话") { vm.killIdle() }
+        Divider()
+        Button("退出") { NSApp.terminate(nil) }
+    }
+}
