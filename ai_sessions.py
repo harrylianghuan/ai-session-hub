@@ -534,48 +534,69 @@ def cmd_resume(tool, cwd, sid):
 
 
 def cmd_search(query, days=14):
-    """全文搜索会话内容:默认最近 N 天(claude 按 mtime 过滤,codex 按日期目录定位),--all 全量"""
+    """全文搜索会话内容:默认最近 N 天;字节加权并行 + cwd 缓存 + 同词结果缓存"""
     q = query.strip()
     if not q:
         print(json.dumps(dict(sessions=[]), ensure_ascii=False))
         return
     t0 = time.time()
+    cache = load_cache()
+
+    # 同词 60s 结果缓存(防抖重复触发 / 反复搜同词 → 零成本秒回)
+    sc = cache.get("search") or {}
+    hit = sc.get(f"{q}|{days}")
+    if hit and time.time() - hit[0] < 60:
+        print(json.dumps(hit[1], ensure_ascii=False))
+        return
+
     cutoff = time.time() - days * 86400
 
-    # 待搜文件清单(时间范围内)
+    # 待搜文件清单(时间范围内),一次 stat 同时拿 mtime 和 size
     targets = []
     if os.path.isdir(CLAUDE_DIR):
         for f in glob.glob(os.path.join(CLAUDE_DIR, "*", "*.jsonl")):
             try:
-                if os.stat(f).st_mtime >= cutoff:
-                    targets.append(f)
+                st = os.stat(f)
+                if st.st_mtime >= cutoff:
+                    targets.append((st.st_size, f))
             except OSError:
                 pass
     if os.path.isdir(CODEX_DIR):
         if days <= 0:
-            targets += glob.glob(os.path.join(CODEX_DIR, "**", "rollout-*.jsonl"), recursive=True)
+            for f in glob.glob(os.path.join(CODEX_DIR, "**", "rollout-*.jsonl"), recursive=True):
+                try:
+                    targets.append((os.path.getsize(f), f))
+                except OSError:
+                    pass
         else:  # codex 按日期目录精确限定,避免扫全量
             import datetime
             for i in range(days + 1):
                 d = datetime.date.today() - datetime.timedelta(days=i)
                 dd = os.path.join(CODEX_DIR, f"{d.year}", f"{d.month:02d}", f"{d.day:02d}")
                 if os.path.isdir(dd):
-                    targets += glob.glob(os.path.join(dd, "rollout-*.jsonl"))
+                    for f in glob.glob(os.path.join(dd, "rollout-*.jsonl")):
+                        try:
+                            targets.append((os.path.getsize(f), f))
+                        except OSError:
+                            pass
 
     lines_by_file = {}
     if targets:
-        # LC_ALL=C 字节模式(数倍提速)+ 固定 4 线程并行;每文件最多 3 个匹配
+        # LC_ALL=C 字节模式 + 按字节加权分桶(大文件独享一桶,消除长尾)
         import threading
         cenv = dict(os.environ, LC_ALL="C")
         nb = min(4, len(targets))
-        size = (len(targets) + nb - 1) // nb
-        batches = [targets[i:i + size] for i in range(0, len(targets), size)]
-        outs = [""] * len(batches)
+        buckets, loads = [[] for _ in range(nb)], [0] * nb
+        for sz, f in sorted(targets, reverse=True):
+            i = loads.index(min(loads))
+            buckets[i].append(f)
+            loads[i] += sz
+        outs = [""] * nb
 
         def run(i):
-            outs[i] = sh(["grep", "-i", "-m", "3", "--", q] + batches[i], timeout=25, env=cenv)
+            outs[i] = sh(["grep", "-i", "-m", "3", "--", q] + buckets[i], timeout=25, env=cenv)
 
-        threads = [threading.Thread(target=run, args=(i,)) for i in range(len(batches))]
+        threads = [threading.Thread(target=run, args=(i,)) for i in range(nb)]
         for t in threads:
             t.start()
         for t in threads:
@@ -588,6 +609,7 @@ def cmd_search(query, days=14):
                 if f.endswith(".jsonl"):
                     lines_by_file.setdefault(f, []).append(content)
     alive_ids = set(load_cache().get("alive_ids", []))  # 走 5s 刷新写的缓存,省一次 discover
+    cwdcache = cache.setdefault("cwd", {})
     results = []
     for f, contents in lines_by_file.items():
         if CLAUDE_DIR in f:
@@ -619,7 +641,10 @@ def cmd_search(query, days=14):
                 snippet = before + match + after
                 hl = [["t", before], ["h", match], ["t", after]]
                 break
-        cwd = first_line_cwd(f) or (unmunge(munged) if munged else HOME)
+        cwd = cwdcache.get(f)
+        if not cwd:  # cwd 对同一会话文件永远不变 → 按路径永久缓存
+            cwd = first_line_cwd(f) or (unmunge(munged) if munged else HOME)
+            cwdcache[f] = cwd
         results.append(dict(session_id=sid, tool=tool, cwd=cwd,
                             digest=snippet or "(命中该会话)",
                             hl=hl,
@@ -627,8 +652,11 @@ def cmd_search(query, days=14):
                             alive=sid in alive_ids,
                             label=f"{tool}@{os.path.basename(cwd.rstrip('/')) or 'home'}"))
     results.sort(key=lambda x: -x["last_active"])
-    print(json.dumps(dict(sessions=results[:20], elapsed=round(time.time() - t0, 2)),
-                     ensure_ascii=False))
+    out = dict(sessions=results[:20], elapsed=round(time.time() - t0, 2))
+    sc[f"{q}|{days}"] = (time.time(), out)  # 同词 60s 结果缓存
+    cache["search"] = sc
+    save_cache(cache)
+    print(json.dumps(out, ensure_ascii=False))
 
 
 def main():
