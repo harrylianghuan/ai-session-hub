@@ -959,8 +959,15 @@ struct AgentChips: View {
 
     var body: some View {
         let sorted = items.sorted { $0.count > $1.count }  // 有会话的优先露出
-        let visible = Array(sorted.prefix(5))
-        let rest = Array(sorted.dropFirst(5))
+        // 按可用宽度自适应芯片数量:宽屏多显示,窄屏自动收进「+N」,整行始终充满无空隙
+        ViewThatFits(in: .horizontal) {
+            ForEach(max(sorted.count, 1)...1, id: \.self) { n in
+                chipRow(Array(sorted.prefix(n)), rest: Array(sorted.dropFirst(n)))
+            }
+        }
+    }
+
+    private func chipRow(_ visible: [(tool: String, count: Int)], rest: [(tool: String, count: Int)]) -> some View {
         HStack(spacing: 8) {
                 ForEach(visible, id: \.tool) { item in
                     let meta = agentMeta(item.tool)
