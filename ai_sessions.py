@@ -325,6 +325,13 @@ def discover():
                              label=f"{p['tool']}@{base}",
                              digest=digest, last_active=int(last_active)))
     sessions.sort(key=lambda x: x["tty"])
+    # 同一 session_id 去重:存在「原进程 + --resume 副本」并存的窗口期,保留占用更大的进程
+    dedup = {}
+    for s in sessions:
+        key = s["session_id"] or f"pid:{s['pid']}"
+        if key not in dedup or s["mem_mb"] > dedup[key]["mem_mb"]:
+            dedup[key] = s
+    sessions = sorted(dedup.values(), key=lambda x: x["tty"])
     cache["alive_ids"] = sorted(s["session_id"] for s in sessions if s["session_id"])
     save_cache(cache)
     return sessions
@@ -406,14 +413,19 @@ def tmux_available():
     return shutil.which("tmux") is not None
 
 
-def cmd_restore(path=None, use_tmux=False):
+def cmd_restore(path=None, use_tmux=False, only=None):
     path = path or LATEST
     if not os.path.exists(path):
         print(f"[!] 快照不存在: {path}")
         sys.exit(1)
     with open(path) as f:
         data = json.load(f)
-    items, skipped = build_cmds(data["sessions"])
+    entries = data["sessions"]
+    if only is not None:  # 勾选恢复:按 session_id(无 id 的 tier2 条目按 label|cwd)过滤
+        def key_of(e):
+            return e["session_id"] or f"{e['label']}|{e['cwd']}"
+        entries = [e for e in entries if key_of(e) in only]
+    items, skipped = build_cmds(entries)
     if not items:
         print("[!] 没有可恢复的会话")
         sys.exit(1)
@@ -676,8 +688,13 @@ def main():
     elif op == "save":
         cmd_save(auto="--auto" in sys.argv)
     elif op == "restore":
-        args = [a for a in sys.argv[2:] if a != "--tmux"]
-        cmd_restore(args[0] if args else None, use_tmux="--tmux" in sys.argv)
+        args = [a for a in sys.argv[2:] if not a.startswith("--")]
+        only = None
+        if "--only" in sys.argv:
+            i = sys.argv.index("--only")
+            if i + 1 < len(sys.argv):
+                only = set(sys.argv[i + 1].split(","))
+        cmd_restore(args[0] if args else None, use_tmux="--tmux" in sys.argv, only=only)
     elif op == "new":
         if len(sys.argv) < 4:
             print("[!] 用法: new <claude|codex> <cwd>")
