@@ -961,7 +961,7 @@ struct AgentChips: View {
         let sorted = items.sorted { $0.count > $1.count }  // 有会话的优先露出
         // 按可用宽度自适应芯片数量:宽屏多显示,窄屏自动收进「+N」,整行始终充满无空隙
         ViewThatFits(in: .horizontal) {
-            ForEach(max(sorted.count, 1)...1, id: \.self) { n in
+            ForEach(Array(stride(from: max(sorted.count, 1), through: 1, by: -1)), id: \.self) { n in
                 chipRow(Array(sorted.prefix(n)), rest: Array(sorted.dropFirst(n)))
             }
         }
