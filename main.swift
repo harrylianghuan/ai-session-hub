@@ -481,9 +481,9 @@ struct SessionRow: View {
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(Capsule().fill(Color.white.opacity(0.06)))
                     if s.match == "none" {
-                        Text("未识别")
+                        Text("新会话")
                             .font(.system(size: 10))
-                            .foregroundStyle(Color.danger)
+                            .foregroundStyle(.tertiary)
                     }
                     if s.isIdle {
                         Text(String(format: "闲置 %.1f 天", s.idleDays))
@@ -720,7 +720,7 @@ struct CompactRow: View {
                         .font(.system(size: 9.5)).foregroundStyle(Color.warn)
                 }
                 if s.match == "none" {
-                    Text("未识别").font(.system(size: 9.5)).foregroundStyle(Color.danger)
+                    Text("新会话").font(.system(size: 9.5)).foregroundStyle(.tertiary)
                 }
                 Spacer()
                 Text("PID \(s.pid)").font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.tertiary)
