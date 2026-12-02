@@ -337,17 +337,27 @@ def cmd_list():
     print(json.dumps(dict(sessions=s, totals=totals), ensure_ascii=False))
 
 
-def cmd_save():
+def cmd_save(auto=False):
     os.makedirs(SNAP_DIR, exist_ok=True)
     s = discover()
     data = dict(saved_at=time.strftime("%Y-%m-%d %H:%M:%S"), sessions=s)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    path = os.path.join(SNAP_DIR, f"snapshot-{stamp}.json")
+    if auto:
+        path = os.path.join(SNAP_DIR, f"auto-{stamp}.json")
+        autos = sorted(glob.glob(os.path.join(SNAP_DIR, "auto-*.json")))
+        for old in autos[:-3]:  # 滚动保留最近 3 份自动快照
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+    else:
+        path = os.path.join(SNAP_DIR, f"snapshot-{stamp}.json")
     with open(path, "w") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     with open(LATEST, "w") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
-    print(path)
+    if not auto:
+        print(path)
 
 
 def as_escape(s):
@@ -664,7 +674,7 @@ def main():
     if op == "list":
         cmd_list()
     elif op == "save":
-        cmd_save()
+        cmd_save(auto="--auto" in sys.argv)
     elif op == "restore":
         args = [a for a in sys.argv[2:] if a != "--tmux"]
         cmd_restore(args[0] if args else None, use_tmux="--tmux" in sys.argv)
