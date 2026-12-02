@@ -115,6 +115,8 @@ final class HubVM: ObservableObject {
     private var busy = false
     private var lastRaw = ""
     private var tick = 0
+    private var lastAutoSave = Date.distantPast
+    private var itermAlive = true
 
     private init() {
         // 前台 5s 刷新;应用处于后台时降频到 ~30s,几乎零开销
@@ -125,8 +127,24 @@ final class HubVM: ObservableObject {
                 if NSApp.isActive || vm.tick % 6 == 0 {
                     vm.refresh()
                 }
+                // 自动快照:每 10 分钟一份,滚动保留;iTerm2 退出瞬间补一份
+                if Date().timeIntervalSince(vm.lastAutoSave) > 600 {
+                    vm.lastAutoSave = Date()
+                    vm.autoSave()
+                }
+                let nowAlive = NSWorkspace.shared.runningApplications.contains {
+                    $0.bundleIdentifier == "com.googlecode.iterm2"
+                }
+                if vm.itermAlive && !nowAlive && !vm.sessions.isEmpty {
+                    vm.autoSave()  // iTerm2 刚退出——抢在用户重启前留一份最新快照
+                }
+                vm.itermAlive = nowAlive
             }
         }
+    }
+
+    func autoSave() {
+        DispatchQueue.global(qos: .utility).async { _ = runHelper(["save", "--auto"]) }
     }
 
     func refresh() {
