@@ -39,3 +39,11 @@ echo "[3/4] Ad-hoc 签名..."
 codesign --force -s - AISessionHub.app
 
 echo "[4/4] 完成 ✅  运行: open AISessionHub.app"
+
+# 已安装到 /Applications 时自动同步更新(保持安装版为最新)
+if [ -d "/Applications/AI Session Hub.app" ]; then
+    rm -rf "/Applications/AI Session Hub.app"
+    cp -R AISessionHub.app "/Applications/AI Session Hub.app"
+    codesign --force -s - "/Applications/AI Session Hub.app" 2>/dev/null
+    echo "[同步] /Applications/AI Session Hub.app 已更新 ✅"
+fi
