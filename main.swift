@@ -121,6 +121,15 @@ final class HubVM: ObservableObject {
     private var busy = false
     private var lastRaw = ""
     private var tick = 0
+    @Published var cpuHist: [Double] = []
+    @Published var memHist: [Double] = []
+
+    private func appendTotals() {
+        cpuHist.append(totals.cpu)
+        memHist.append(totals.mem_mb)
+        if cpuHist.count > 72 { cpuHist.removeFirst(cpuHist.count - 72) }  // ~6 分钟 @5s
+        if memHist.count > 72 { memHist.removeFirst(memHist.count - 72) }
+    }
     private var lastAutoSave = Date.distantPast
     private var itermAlive = true
 
@@ -200,7 +209,10 @@ final class HubVM: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
-                if out == self.lastRaw, !out.isEmpty { return }  // 数据无变化 → 跳过 UI 重建
+                if out == self.lastRaw, !out.isEmpty {
+                    self.appendTotals()  // 数据持平也记点(趋势图保持时间连续)
+                    return
+                }
                 self.lastRaw = out
                 guard let data = out.data(using: .utf8),
                       let parsed = try? JSONDecoder().decode(SessionData.self, from: data) else {
@@ -209,6 +221,7 @@ final class HubVM: ObservableObject {
                 }
                 self.sessions = parsed.sessions
                 self.totals = parsed.totals
+                self.appendTotals()
                 if self.activeTool.isEmpty || !parsed.sessions.contains(where: { $0.tool == self.activeTool }) {
                     self.activeTool = self.groupedSessions.first?.tool ?? ""
                 }
@@ -399,16 +412,28 @@ func agentMeta(_ tool: String) -> (name: String, color: Color, letter: String, l
     AGENT_META[tool] ?? (tool, Color(white: 0.55), "?", nil)
 }
 
+/// 芯片栏展示的全部 agent(固定顺序)
+let ALL_TOOLS = ["claude", "codex", "gemini", "opencode", "amp", "cursor-agent",
+                 "copilot", "qwen", "aider", "crush", "goose"]
+
 struct StatCard: View {
     let value: String
     let label: String
     let tint: Color
+    var spark: [Double]? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(value)
-                .font(.system(size: 22, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(tint)
+            HStack(alignment: .center, spacing: 8) {
+                Text(value)
+                    .font(.system(size: 22, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(tint)
+                Spacer(minLength: 4)
+                if let spark {
+                    Sparkline(values: spark, tint: tint)
+                        .frame(width: 94, height: 28)
+                }
+            }
             Text(label)
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
@@ -417,6 +442,43 @@ struct StatCard: View {
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 11).fill(Color.cardBg))
         .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color.cardStroke))
+    }
+}
+
+/// 迷你趋势折线:渐变填充 + 描边,归一化到自身峰值
+struct Sparkline: View {
+    let values: [Double]
+    let tint: Color
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width, h = g.size.height
+            if values.count > 1 {
+                let mx = max(values.max() ?? 1, 0.001)
+                let pts = values.enumerated().map { (i, v) -> CGPoint in
+                    CGPoint(x: w * CGFloat(i) / CGFloat(values.count - 1),
+                            y: h - 2 - (h - 5) * CGFloat(min(v / mx, 1)))
+                }
+                ZStack {
+                    Path { p in
+                        p.move(to: CGPoint(x: pts[0].x, y: h))
+                        pts.forEach { p.addLine(to: $0) }
+                        p.addLine(to: CGPoint(x: pts[pts.count - 1].x, y: h))
+                    }
+                    .fill(LinearGradient(colors: [tint.opacity(0.32), tint.opacity(0.02)],
+                                         startPoint: .top, endPoint: .bottom))
+                    Path { p in
+                        p.move(to: pts[0])
+                        pts.dropFirst().forEach { p.addLine(to: $0) }
+                    }
+                    .stroke(tint, lineWidth: 1.3)
+                }
+            } else {
+                Text("采集中…")
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
     }
 }
 
@@ -758,6 +820,7 @@ struct AgentChips: View {
                 ForEach(items, id: \.tool) { item in
                     let meta = agentMeta(item.tool)
                     let on = active == item.tool
+                    let dim = item.count == 0  // 无会话的 agent:灰显但可点,让人知道支持哪些
                     Button {
                         active = item.tool
                     } label: {
@@ -765,7 +828,7 @@ struct AgentChips: View {
                             AgentLogo(tool: item.tool, size: 19)
                             Text(meta.name)
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(on ? meta.color : .primary)
+                                .foregroundStyle(on ? meta.color : (dim ? Color.secondary.opacity(0.6) : .primary))
                             Text("\(item.count)")
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(on ? meta.color : .secondary)
@@ -773,6 +836,7 @@ struct AgentChips: View {
                                 .background(Capsule().fill(on ? meta.color.opacity(0.18) : Color.white.opacity(0.07)))
                         }
                         .padding(.horizontal, 10).padding(.vertical, 5)
+                        .opacity(dim && !on ? 0.55 : 1)
                         .background(RoundedRectangle(cornerRadius: 8)
                             .fill(on ? meta.color.opacity(0.16) : Color.white.opacity(0.04)))
                         .overlay(RoundedRectangle(cornerRadius: 8)
@@ -1020,21 +1084,21 @@ struct ContentView: View {
             .padding(.horizontal, 16).padding(.bottom, 10)
 
             if tab == 0 {
-            // 汇总卡片
+            // 汇总卡片(CPU/内存带实时趋势迷你图)
             HStack(spacing: 10) {
                 StatCard(value: "\(vm.totals.count)", label: "活跃会话", tint: .primary)
                 StatCard(value: String(format: "%.1f%%", vm.totals.cpu), label: "合计 CPU",
-                         tint: Color.load(vm.totals.cpu / 400))
+                         tint: Color.load(vm.totals.cpu / 400), spark: vm.cpuHist)
                 StatCard(value: String(format: "%.0f MB", vm.totals.mem_mb), label: "合计内存",
-                         tint: vm.totals.mem_mb > 1500 ? .warn : .primary)
+                         tint: vm.totals.mem_mb > 1500 ? .warn : .primary, spark: vm.memHist)
             }
             .padding(.horizontal, 16).padding(.bottom, 10)
 
-            if !vm.sessions.isEmpty {
-                AgentChips(items: vm.groupedSessions.map { ($0.tool, $0.sessions.count) },
-                           active: $vm.activeTool)
-                    .padding(.bottom, 10)
-            }
+            // 全量 agent 芯片:有会话的高亮,没有的灰显(横向滚动看全部)
+            AgentChips(items: ALL_TOOLS.map { t in
+                (t, vm.sessions.filter { $0.tool == t }.count)
+            }, active: $vm.activeTool)
+                .padding(.bottom, 10)
 
             // 会话列表(当前选中的 agent)
             ScrollView {
@@ -1044,6 +1108,13 @@ struct ContentView: View {
                         Text("当前没有终端 AI 会话").foregroundStyle(.secondary)
                     }
                     .padding(.top, 60)
+                } else if vm.sessions.filter({ $0.tool == vm.activeTool }).isEmpty {
+                    VStack(spacing: 8) {
+                        AgentLogo(tool: vm.activeTool, size: 40)
+                        Text("\(agentMeta(vm.activeTool).name) · 暂无会话").font(.system(size: 13, weight: .semibold))
+                        Text("在终端启动它后,会话会自动出现在这里").font(.system(size: 11)).foregroundStyle(.tertiary)
+                    }
+                    .padding(.top, 50)
                 } else {
                     LazyVStack(spacing: 8) {
                         ForEach(vm.sessions.filter { $0.tool == vm.activeTool }) { s in
@@ -1378,7 +1449,7 @@ struct PreviewPopover: View {
                 }
                 .padding(.horizontal, 12).padding(.vertical, 10)
             }
-            .frame(maxHeight: 380)
+            .frame(height: 320)  // 固定高度:popover 在窗口边缘空间不足时不再压缩裁切内容
         }
         .frame(width: 500)
         .background(Color(red: 0.12, green: 0.13, blue: 0.16))
