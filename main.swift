@@ -806,6 +806,47 @@ struct HistoryRow: View {
     let onResume: () -> Void
     var onRename: () -> Void = {}
     @State private var hover = false
+    @State private var previewMsgs: [PreviewMsg] = []
+    @State private var previewOn = false
+    @State private var loadingPreview = false
+    @State private var openTask: DispatchWorkItem?
+    @State private var closeTask: DispatchWorkItem?
+    @State private var hoveringRow = false
+    @State private var hoveringPopover = false
+
+    private func hoverDigest(_ over: Bool) {
+        guard over, !previewOn else { return }
+        let task = DispatchWorkItem {
+            previewMsgs = []
+            loadingPreview = true
+            previewOn = true
+            loadPreview()
+        }
+        openTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: task)
+    }
+
+    private func scheduleClose() {
+        openTask?.cancel()
+        let task = DispatchWorkItem {
+            if !hoveringRow && !hoveringPopover { previewOn = false }
+        }
+        closeTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: task)
+    }
+
+    private func cancelClose() {
+        closeTask?.cancel()
+        closeTask = nil
+    }
+
+    private func loadPreview() {
+        HubVM.shared.preview(tool: h.tool, cwd: h.cwd, sid: h.session_id) { msgs in
+            previewMsgs = msgs
+            loadingPreview = false
+            if msgs.isEmpty { previewOn = false }
+        }
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -832,6 +873,7 @@ struct HistoryRow: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary.opacity(0.85))
                         .lineLimit(1).truncationMode(.tail)
+                        .onHover { over in hoverDigest(over) }
                 }
                 Text("📁 \(h.cwd) · 记录 \(String(format: "%.1f", h.size_mb)) MB")
                     .font(.system(size: 10.5))
@@ -860,7 +902,18 @@ struct HistoryRow: View {
         .contentShape(RoundedRectangle(cornerRadius: 12))
         .onTapGesture { onSelect() }
         .onTapGesture(count: 2) { onResume() }
-        .onHover { hover = $0 }
+        .onHover { over in
+            hover = over
+            hoveringRow = over
+            if over { cancelClose() } else { scheduleClose() }
+        }
+        .popover(isPresented: $previewOn, arrowEdge: .bottom) {
+            PreviewPopover(msgs: previewMsgs, label: h.displayTitle, loading: loadingPreview)
+                .onHover { over in
+                    hoveringPopover = over
+                    if over { cancelClose() } else { scheduleClose() }
+                }
+        }
     }
 }
 
@@ -902,6 +955,7 @@ struct AgentChips: View {
                     }
                     .buttonStyle(.plain)
                 }
+            Spacer(minLength: 0)  // 「更多」按钮推到内容区右边缘,两端对齐
             if !rest.isEmpty {
                 Menu {
                     ForEach(rest, id: \.tool) { item in
@@ -1270,6 +1324,12 @@ struct ContentView: View {
                 .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.cardStroke))
                 .padding(.horizontal, 16).padding(.bottom, 10)
 
+                // 全量 agent 芯片(与运行页一致:固定在滚动区外,两端对齐)
+                AgentChips(items: ALL_TOOLS.map { t in
+                    (t, vm.history.filter { $0.tool == t }.count)
+                }, active: $vm.activeHistTool)
+                    .padding(.bottom, 10)
+
                 ScrollView {
                     if let rs = vm.searchResults, !vm.searchText.isEmpty {
                         LazyVStack(spacing: 8) {
@@ -1295,13 +1355,11 @@ struct ContentView: View {
                         }
                         .padding(.top, 60)
                     } else {
-                        if !vm.history.isEmpty {
-                            AgentChips(items: vm.groupedHistory.map { ($0.tool, $0.items.count) },
-                                       active: $vm.activeHistTool)
-                                .padding(.bottom, 10)
-                        }
                         LazyVStack(spacing: 8) {
-                            ForEach(vm.history.filter { $0.tool == vm.activeHistTool }) { h in
+                            ForEach(vm.history.filter { $0.tool == vm.activeHistTool }.sorted {
+                                if $0.alive != $1.alive { return !$0.alive }  // 已结束在前,运行中的沉底
+                                return $0.last_active > $1.last_active
+                            }) { h in
                                 HistoryRow(h: h, selected: vm.selectedHist == h.session_id,
                                            onSelect: { vm.selectedHist = (vm.selectedHist == h.session_id) ? nil : h.session_id },
                                            onResume: { vm.resume(h) },
