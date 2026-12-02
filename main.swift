@@ -20,7 +20,10 @@ struct SessionData: Decodable {
         let label: String
         let digest: String?
         let last_active: Double?
+        let title: String?
+        let title_source: String?
         var id: Int { pid }
+        var displayTitle: String { (title?.isEmpty == false) ? title! : label }
         var isIdle: Bool {
             guard let la = last_active, la > 0 else { return false }
             return Date().timeIntervalSince1970 - la > 86400
@@ -49,7 +52,10 @@ struct HistoryData: Decodable {
         let size_mb: Double
         let alive: Bool
         let label: String
+        let title: String?
+        let title_source: String?
         var id: String { session_id }
+        var displayTitle: String { (title?.isEmpty == false) ? title! : label }
     }
     let sessions: [H]
 }
@@ -163,6 +169,26 @@ final class HubVM: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             _ = runHelper(["focus", tty])
             DispatchQueue.main.async { self?.status = "✅ 已在 iTerm2 定位 \(tty)" }
+        }
+    }
+
+    func rename(key: String, title: String) {
+        status = title.isEmpty ? "🗑️ 正在清除命名…" : "✏️ 正在保存命名…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let out = runHelper(["rename", key, title])
+            DispatchQueue.main.async {
+                self?.status = out.isEmpty ? "✅ 完成" : String(out.suffix(120))
+                self?.refresh()
+                self?.loadHistory()
+            }
+        }
+    }
+
+    func preview(tool: String, cwd: String, sid: String, done: @escaping ([PreviewMsg]) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let out = runHelper(["preview", tool, cwd, sid])
+            let msgs = (try? JSONDecoder().decode([PreviewMsg].self, from: Data(out.utf8))) ?? []
+            DispatchQueue.main.async { done(msgs) }
         }
     }
 
@@ -487,13 +513,45 @@ struct SessionRow: View {
     let onSelect: () -> Void
     let onCopy: () -> Void
     @State private var hover = false
+    @State private var previewMsgs: [PreviewMsg] = []
+    @State private var previewOn = false
+    @State private var hoverTask: DispatchWorkItem?
+
+    private func hoverDigest(_ over: Bool) {
+        if over {
+            guard !s.session_id.isEmpty else { return }
+            let task = DispatchWorkItem { loadPreview() }
+            hoverTask = task
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: task)  // 停留 500ms 才触发
+        } else {
+            hoverTask?.cancel()
+            hoverTask = nil
+            previewOn = false
+        }
+    }
+
+    private func loadPreview() {
+        HubVM.shared.preview(tool: s.tool, cwd: s.cwd, sid: s.session_id) { msgs in
+            previewMsgs = msgs
+            previewOn = !msgs.isEmpty
+        }
+    }
 
     var body: some View {
         HStack(spacing: 12) {
             AgentLogo(tool: s.tool, size: 34)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text(s.label).font(.system(size: 13, weight: .semibold))
+                    Text(s.displayTitle)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    if s.title_source == "manual" {
+                        Image(systemName: "pencil.circle.fill")
+                            .font(.system(size: 9))
+                            .foregroundStyle(Color.warn.opacity(0.85))
+                            .help("手动命名")
+                    }
                     Text("终端 " + s.tty)
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.tertiary)
@@ -518,10 +576,14 @@ struct SessionRow: View {
                         .foregroundStyle(.secondary.opacity(0.85))
                         .lineLimit(1).truncationMode(.tail)
                         .padding(.vertical, 1)
+                        .onHover { over in hoverDigest(over) }
+                        .popover(isPresented: $previewOn, arrowEdge: .leading) {
+                            PreviewPopover(msgs: previewMsgs, label: s.displayTitle)
+                        }
                 }
                 HStack(spacing: 6) {
-                    Text(s.session_id.isEmpty ? "—" : s.session_id.prefix(8) + "…" + s.session_id.suffix(4))
-                        .font(.system(size: 10.5, design: .monospaced))
+                    Text(s.label)
+                        .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                     Text("·").foregroundStyle(.tertiary)
                     Text(s.cwd)
@@ -582,7 +644,15 @@ struct HistoryRow: View {
             AgentLogo(tool: h.tool, size: 34).opacity(h.alive ? 1 : 0.45)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text(h.label).font(.system(size: 13, weight: .semibold))
+                    HStack(spacing: 6) {
+                        Text(h.displayTitle).font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                        if h.title_source == "manual" {
+                            Image(systemName: "pencil.circle.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(Color.warn.opacity(0.85))
+                        }
+                    }
                     Text(h.alive ? "🟢 运行中" : "⚪ 已结束")
                         .font(.system(size: 10))
                         .foregroundStyle(h.alive ? Color.ok : Color(white: 0.45))
@@ -854,6 +924,9 @@ struct ContentView: View {
     @State private var restoring = false
     @State private var killIdleConfirm = false
     @State private var tab = 0
+    @State private var renameSession: SessionData.S?
+    @State private var renameHistory: HistoryData.H?
+    @State private var renameText = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -913,6 +986,13 @@ struct ContentView: View {
                                        onSelect: { vm.selectedPid = (vm.selectedPid == s.pid) ? nil : s.pid },
                                        onCopy: { vm.copyId(s) })
                                 .contextMenu {
+                                    Button {
+                                        renameSession = s
+                                        renameText = s.title ?? ""
+                                    } label: {
+                                        Label(s.title?.isEmpty == false ? "重命名会话" : "为会话命名",
+                                              systemImage: "pencil")
+                                    }
                                     Button { vm.focus(tty: s.tty) } label: {
                                         Label("跳转到该终端", systemImage: "arrow.right.circle")
                                     }
@@ -996,6 +1076,20 @@ struct ContentView: View {
                                 HistoryRow(h: h, selected: vm.selectedHist == h.session_id,
                                            onSelect: { vm.selectedHist = (vm.selectedHist == h.session_id) ? nil : h.session_id },
                                            onResume: { vm.resume(h) })
+                                    .contextMenu {
+                                        Button {
+                                            renameHistory = h
+                                            renameText = h.title ?? ""
+                                        } label: {
+                                            Label("重命名会话", systemImage: "pencil")
+                                        }
+                                        Button { vm.resume(h) } label: {
+                                            Label("复活此会话", systemImage: "arrow.uturn.backward.circle")
+                                        }
+                                        Button { NSWorkspace.shared.open(URL(fileURLWithPath: h.cwd)) } label: {
+                                            Label("在 Finder 打开目录", systemImage: "folder")
+                                        }
+                                    }
                             }
                         }
                         .padding(.horizontal, 16).padding(.bottom, 8)
@@ -1050,6 +1144,30 @@ struct ContentView: View {
         .sheet(isPresented: $restoring) {
             RestoreSheet(vm: vm)
         }
+        .sheet(isPresented: Binding(
+            get: { renameSession != nil || renameHistory != nil },
+            set: { if !$0 { renameSession = nil; renameHistory = nil } })) {
+            VStack(spacing: 14) {
+                Text("为会话命名").font(.system(size: 14, weight: .bold))
+                TextField("标题(留空恢复默认显示)", text: $renameText)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { commitRename() }
+                Text("命名后在此处、历史页、恢复时的 iTerm 标签页中持续显示")
+                    .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                HStack {
+                    Spacer()
+                    Button("取消") { renameSession = nil; renameHistory = nil }
+                        .buttonStyle(HubButtonStyle(tint: Color(white: 0.75), filled: false))
+                    Button("保存") { commitRename() }
+                        .buttonStyle(HubButtonStyle(tint: .claude, filled: true))
+                        .keyboardShortcut(.return)
+                }
+            }
+            .padding(20)
+            .frame(width: 380)
+            .background(Color.bgDeep.ignoresSafeArea())
+            .preferredColorScheme(.dark)
+        }
         .alert("结束这个会话?", isPresented: Binding(
             get: { killTarget != nil }, set: { if !$0 { killTarget = nil } })) {
             Button("结束", role: .destructive) {
@@ -1072,6 +1190,20 @@ struct ContentView: View {
         }
     }
 
+    private func commitRename() {
+        let key: String
+        if let s = renameSession {
+            key = s.session_id.isEmpty ? "\(s.label)|\(s.cwd)" : s.session_id
+        } else if let h = renameHistory {
+            key = h.session_id
+        } else {
+            return
+        }
+        vm.rename(key: key, title: renameText)
+        renameSession = nil
+        renameHistory = nil
+    }
+
     private func resumeSelected() {
         guard let sid = vm.selectedHist,
               let h = vm.history.first(where: { $0.session_id == sid }) else { return }
@@ -1092,6 +1224,53 @@ struct ContentView: View {
         panel.message = "选择新 \(tool) 会话的工作目录"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         vm.newInTmux(tool: tool, cwd: url.path)
+    }
+}
+
+// MARK: - 会话对话预览(hover 弹层)
+
+struct PreviewMsg: Decodable, Identifiable {
+    let role: String
+    let text: String
+    let ts: String?
+    var id: String { (ts ?? "") + role + String(text.prefix(20)) }
+}
+
+struct PreviewPopover: View {
+    let msgs: [PreviewMsg]
+    let label: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text("最近对话").font(.system(size: 11, weight: .bold))
+                Text("· \(label)").font(.system(size: 10)).foregroundStyle(.tertiary)
+                    .lineLimit(1).truncationMode(.tail)
+            }
+            .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
+            Divider().overlay(Color.white.opacity(0.08))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(msgs) { m in
+                        HStack(alignment: .top, spacing: 7) {
+                            Text(m.role == "user" ? "🙋" : "🤖")
+                                .font(.system(size: 11))
+                            Text(m.text)
+                                .font(.system(size: 11))
+                                .foregroundStyle(m.role == "user" ? Color.primary.opacity(0.9) : .secondary)
+                                .lineLimit(5)
+                                .textSelection(.enabled)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 10)
+            }
+            .frame(maxHeight: 300)
+        }
+        .frame(width: 460)
+        .background(Color(red: 0.12, green: 0.13, blue: 0.16))
+        .preferredColorScheme(.dark)
     }
 }
 
