@@ -515,19 +515,32 @@ struct SessionRow: View {
     @State private var hover = false
     @State private var previewMsgs: [PreviewMsg] = []
     @State private var previewOn = false
-    @State private var hoverTask: DispatchWorkItem?
+    @State private var openTask: DispatchWorkItem?
+    @State private var closeTask: DispatchWorkItem?
+    @State private var hoveringRow = false
+    @State private var hoveringPopover = false
 
+    /// 摘要进入:500ms 防抖后打开(扫过列表不误触)
     private func hoverDigest(_ over: Bool) {
-        if over {
-            guard !s.session_id.isEmpty else { return }
-            let task = DispatchWorkItem { loadPreview() }
-            hoverTask = task
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: task)  // 停留 500ms 才触发
-        } else {
-            hoverTask?.cancel()
-            hoverTask = nil
-            previewOn = false
+        guard over, !previewOn, !s.session_id.isEmpty else { return }
+        let task = DispatchWorkItem { loadPreview() }
+        openTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: task)
+    }
+
+    /// 行或弹窗离开:450ms 宽限期,期间鼠标可滑入弹窗;两处都不悬停才关闭
+    private func scheduleClose() {
+        openTask?.cancel()
+        let task = DispatchWorkItem {
+            if !hoveringRow && !hoveringPopover { previewOn = false }
         }
+        closeTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: task)
+    }
+
+    private func cancelClose() {
+        closeTask?.cancel()
+        closeTask = nil
     }
 
     private func loadPreview() {
@@ -577,9 +590,6 @@ struct SessionRow: View {
                         .lineLimit(1).truncationMode(.tail)
                         .padding(.vertical, 1)
                         .onHover { over in hoverDigest(over) }
-                        .popover(isPresented: $previewOn, arrowEdge: .leading) {
-                            PreviewPopover(msgs: previewMsgs, label: s.displayTitle)
-                        }
                 }
                 HStack(spacing: 6) {
                     Text(s.label)
@@ -626,7 +636,18 @@ struct SessionRow: View {
         .contentShape(RoundedRectangle(cornerRadius: 12))
         .onTapGesture { onSelect() }
         .onTapGesture(count: 2) { onCopy() }
-        .onHover { hover = $0 }
+        .onHover { over in
+            hover = over
+            hoveringRow = over
+            if over { cancelClose() } else { scheduleClose() }
+        }
+        .popover(isPresented: $previewOn, arrowEdge: .bottom) {
+            PreviewPopover(msgs: previewMsgs, label: s.displayTitle)
+                .onHover { over in
+                    hoveringPopover = over
+                    if over { cancelClose() } else { scheduleClose() }
+                }
+        }
     }
 }
 
