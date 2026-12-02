@@ -185,10 +185,13 @@ final class HubVM: ObservableObject {
         }
     }
 
-    func restore(useTmux: Bool) {
+    func restore(useTmux: Bool, only: [String] = []) {
         status = useTmux ? "▶️ 正在恢复到 tmux…" : "▶️ 正在恢复(将激活 iTerm2)…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let out = runHelper(useTmux ? ["restore", "--tmux"] : ["restore"])
+            var args = ["restore"]
+            if !only.isEmpty { args += ["--only", only.joined(separator: ",")] }
+            if useTmux { args.append("--tmux") }
+            let out = runHelper(args)
             DispatchQueue.main.async {
                 self?.status = out.isEmpty ? "✅ 恢复完成" : String(out.suffix(200))
                 self?.refresh()
@@ -1008,12 +1011,8 @@ struct ContentView: View {
         .background(Color.bgDeep.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .frame(minWidth: 880, minHeight: 540)
-        .alert("一键恢复全部会话?", isPresented: $restoring) {
-            Button("恢复到 iTerm2") { vm.restore(useTmux: false) }
-            Button("恢复到 tmux(现场不中断)", role: .destructive) { vm.restore(useTmux: true) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("按最近快照恢复全部会话。tmux 模式需要已安装 tmux(brew install tmux),之后重启 iTerm2 完全无感")
+        .sheet(isPresented: $restoring) {
+            RestoreSheet(vm: vm)
         }
         .alert("结束这个会话?", isPresented: Binding(
             get: { killTarget != nil }, set: { if !$0 { killTarget = nil } })) {
@@ -1057,6 +1056,130 @@ struct ContentView: View {
         panel.message = "选择新 \(tool) 会话的工作目录"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         vm.newInTmux(tool: tool, cwd: url.path)
+    }
+}
+
+// MARK: - 恢复勾选面板
+
+struct RestoreEntry: Decodable, Identifiable {
+    let tool: String
+    let session_id: String?
+    let cwd: String
+    let label: String
+    var id: String { (session_id?.isEmpty == false ? session_id! : "\(label)|\(cwd)") }
+    var precise: Bool { tool == "claude" || tool == "codex" }
+}
+
+struct SnapshotFile: Decodable {
+    let saved_at: String
+    let sessions: [RestoreEntry]
+}
+
+struct RestoreSheet: View {
+    @ObservedObject var vm: HubVM
+    @Environment(\.dismiss) private var dismiss
+    @State private var snap: SnapshotFile?
+    @State private var selected: Set<String> = []
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("恢复会话").font(.system(size: 15, weight: .bold))
+                Spacer()
+                if let s = snap {
+                    Text("快照时间 \(s.saved_at)").font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                }
+            }
+            if let snap {
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(snap.sessions) { e in
+                            row(e)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                if snap.sessions.contains(where: { !$0.precise }) {
+                    Text("⚠️ 带此标注的 agent 暂不支持精确恢复:将在原目录重启为新会话(历史不接续)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Color.warn.opacity(0.9))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                VStack(spacing: 8) {
+                    ProgressView()
+                    Text("读取快照…").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                .frame(maxHeight: .infinity)
+            }
+            Divider().overlay(Color.cardStroke)
+            HStack(spacing: 10) {
+                Button("全选") { selected = Set((snap?.sessions ?? []).map(\.id)) }
+                    .buttonStyle(HubButtonStyle(tint: Color(white: 0.75), filled: false))
+                Button("清空") { selected.removeAll() }
+                    .buttonStyle(HubButtonStyle(tint: Color(white: 0.75), filled: false))
+                Spacer()
+                Button("取消") { dismiss() }
+                    .buttonStyle(HubButtonStyle(tint: Color(white: 0.75), filled: false))
+                Button("恢复到 tmux") { run(tmux: true) }
+                    .buttonStyle(HubButtonStyle(tint: .codex, filled: true))
+                    .disabled(selected.isEmpty)
+                Button("恢复到 iTerm2") { run(tmux: false) }
+                    .buttonStyle(HubButtonStyle(tint: .claude, filled: true))
+                    .disabled(selected.isEmpty)
+            }
+        }
+        .padding(18)
+        .frame(width: 600, height: 460)
+        .background(Color.bgDeep.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .onAppear(perform: load)
+    }
+
+    private func row(_ e: RestoreEntry) -> some View {
+        let on = selected.contains(e.id)
+        return HStack(spacing: 10) {
+            Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(on ? Color.claude : Color(white: 0.4))
+            AgentLogo(tool: e.tool, size: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(e.label).font(.system(size: 12, weight: .semibold))
+                Text(e.cwd).font(.system(size: 10)).foregroundStyle(.tertiary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            Spacer()
+            if !e.precise {
+                Text("⚠️ 新会话").font(.system(size: 10)).foregroundStyle(Color.warn)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).fill(on ? Color.claude.opacity(0.08) : Color.white.opacity(0.03)))
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .onTapGesture { toggle(e.id) }
+    }
+
+    private func toggle(_ id: String) {
+        if selected.contains(id) { selected.remove(id) } else { selected.insert(id) }
+    }
+
+    private func load() {
+        let path = NSHomeDirectory() + "/ai-session-manager/snapshots/latest.json"
+        guard let data = FileManager.default.contents(atPath: path),
+              let parsed = try? JSONDecoder().decode(SnapshotFile.self, from: data) else {
+            vm.status = "❌ 没有可用的快照,先保存一次"
+            dismiss()
+            return
+        }
+        snap = parsed
+        let last = UserDefaults.standard.stringArray(forKey: "lastRestoreSelection") ?? []
+        selected = last.isEmpty ? Set(parsed.sessions.map(\.id)) : Set(last).intersection(Set(parsed.sessions.map(\.id)))
+        if selected.isEmpty { selected = Set(parsed.sessions.map(\.id)) }
+    }
+
+    private func run(tmux: Bool) {
+        UserDefaults.standard.set(Array(selected), forKey: "lastRestoreSelection")
+        vm.restore(useTmux: tmux, only: Array(selected))
+        dismiss()
     }
 }
 
