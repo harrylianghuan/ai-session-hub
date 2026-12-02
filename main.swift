@@ -919,9 +919,43 @@ struct HistoryRow: View {
 
 // MARK: - Agent 选项卡
 
+/// 紧凑下拉胶囊(排序/筛选用),风格与 agent 芯片一致
+func chipMenu(prefix: String, options: [String], selection: Binding<Int>) -> some View {
+    Menu {
+        ForEach(options.indices, id: \.self) { i in
+            Button {
+                selection.wrappedValue = i
+            } label: {
+                if selection.wrappedValue == i {
+                    Label(options[i], systemImage: "checkmark")
+                } else {
+                    Text(options[i])
+                }
+            }
+        }
+    } label: {
+        HStack(spacing: 4) {
+            Text(selection.wrappedValue == 0 ? prefix : "\(prefix)·\(options[selection.wrappedValue])")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 7.5, weight: .semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.12)))
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+    }
+    .menuStyle(.borderlessButton)
+    .menuIndicator(.hidden)
+    .fixedSize()
+}
+
 struct AgentChips: View {
     let items: [(tool: String, count: Int)]
     @Binding var active: String
+    var trailing: AnyView? = nil  // 填充右侧空区(如排序/筛选菜单)
 
     var body: some View {
         let sorted = items.sorted { $0.count > $1.count }  // 有会话的优先露出
@@ -955,7 +989,10 @@ struct AgentChips: View {
                     }
                     .buttonStyle(.plain)
                 }
-            Spacer(minLength: 0)  // 「更多」按钮推到内容区右边缘,两端对齐
+            Spacer(minLength: 0)  // 右侧内容推到边缘,两端对齐
+            if let trailing {
+                trailing
+            }
             if !rest.isEmpty {
                 Menu {
                     ForEach(rest, id: \.tool) { item in
@@ -1187,6 +1224,22 @@ struct ContentView: View {
     @State private var renameHistory: HistoryData.H?
     @State private var renameText = ""
     @State private var showHelp = false
+    @State private var sortOrder = 0   // 0 默认(tty) 1 CPU 2 内存 3 最近活动
+    @State private var statusFilter = 0  // 0 全部 1 闲置 2 高占用
+
+    /// 运行页列表:agent 过滤 + 状态筛选 + 排序
+    private var runList: [SessionData.S] {
+        var l = vm.sessions.filter { $0.tool == vm.activeTool }
+        if statusFilter == 1 { l = l.filter(\.isIdle) }
+        if statusFilter == 2 { l = l.filter { $0.cpu > 10 || $0.mem_mb > 200 } }
+        switch sortOrder {
+        case 1: l.sort { $0.cpu > $1.cpu }
+        case 2: l.sort { $0.mem_mb > $1.mem_mb }
+        case 3: l.sort { ($0.last_active ?? 0) > ($1.last_active ?? 0) }
+        default: break  // tty 序(后端已排)
+        }
+        return l
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1236,10 +1289,13 @@ struct ContentView: View {
             }
             .padding(.horizontal, 16).padding(.bottom, 10)
 
-            // 全量 agent 芯片:有会话的高亮,没有的灰显(横向滚动看全部)
+            // 全量 agent 芯片:有会话的高亮,没有的灰显;右侧排序/筛选填补空区
             AgentChips(items: ALL_TOOLS.map { t in
                 (t, vm.sessions.filter { $0.tool == t }.count)
-            }, active: $vm.activeTool)
+            }, active: $vm.activeTool, trailing: AnyView(HStack(spacing: 6) {
+                chipMenu(prefix: "排序", options: ["默认", "按 CPU", "按内存", "最近活动"], selection: $sortOrder)
+                chipMenu(prefix: "筛选", options: ["全部", "闲置", "高占用"], selection: $statusFilter)
+            }))
                 .padding(.bottom, 10)
 
             // 会话列表(当前选中的 agent)
@@ -1259,7 +1315,7 @@ struct ContentView: View {
                     .padding(.top, 50)
                 } else {
                     LazyVStack(spacing: 8) {
-                        ForEach(vm.sessions.filter { $0.tool == vm.activeTool }) { s in
+                        ForEach(runList) { s in
                             SessionRow(s: s, selected: vm.selectedPid == s.pid,
                                        onSelect: { vm.selectedPid = (vm.selectedPid == s.pid) ? nil : s.pid },
                                        onCopy: { vm.copyId(s) },
