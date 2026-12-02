@@ -1267,6 +1267,8 @@ struct PreviewPopover: View {
                 Text("最近对话").font(.system(size: 11, weight: .bold))
                 Text("· \(label)").font(.system(size: 10)).foregroundStyle(.tertiary)
                     .lineLimit(1).truncationMode(.tail)
+                Spacer()
+                Text("时间正序 · 最下为最新").font(.system(size: 9.5)).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
             Divider().overlay(Color.white.opacity(0.08))
@@ -1279,7 +1281,7 @@ struct PreviewPopover: View {
                             Text(m.text)
                                 .font(.system(size: 11))
                                 .foregroundStyle(m.role == "user" ? Color.primary.opacity(0.9) : .secondary)
-                                .lineLimit(5)
+                                .lineLimit(8)
                                 .textSelection(.enabled)
                             Spacer(minLength: 0)
                         }
@@ -1287,9 +1289,9 @@ struct PreviewPopover: View {
                 }
                 .padding(.horizontal, 12).padding(.vertical, 10)
             }
-            .frame(maxHeight: 300)
+            .frame(maxHeight: 380)
         }
-        .frame(width: 460)
+        .frame(width: 500)
         .background(Color(red: 0.12, green: 0.13, blue: 0.16))
         .preferredColorScheme(.dark)
     }
