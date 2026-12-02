@@ -28,6 +28,29 @@ SNAP_DIR = os.path.join(BASE_DIR, "snapshots")
 LATEST = os.path.join(SNAP_DIR, "latest.json")
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
+# 用户手动命名的会话标题(session_id → title),重启/恢复后依然保留
+TITLES_FILE = os.path.join(BASE_DIR, "titles.json")
+
+
+def load_titles():
+    try:
+        with open(TITLES_FILE) as f:
+            t = json.load(f)
+        if isinstance(t, dict):
+            return t
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def save_titles(t):
+    try:
+        with open(TITLES_FILE, "w") as f:
+            json.dump(t, f, ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+
+
 # 跨调用持久缓存(mtime 命中则跳过文件读取),把稳态刷新的 IO 降到最低
 CACHE_FILE = "/tmp/ai_session_hub_cache.json"
 
@@ -306,6 +329,7 @@ def discover():
     cwd_map = cwds_of([p["pid"] for p in procs])
     cache = load_cache()
     dcache = cache["digest"]
+    titles = load_titles()
     sessions = []
     for p in procs:
         p["cwd"] = cwd_map.get(p["pid"]) or HOME
@@ -318,11 +342,14 @@ def discover():
             sid, how = "", "na"
         base = os.path.basename(p["cwd"].rstrip("/")) or "home"
         digest, last_active = last_message(p["tool"], p["cwd"], sid, dcache) if sid else ("", 0)
+        manual_title = titles.get(sid) if sid else None  # 手动命名 > 目录名
         sessions.append(dict(pid=p["pid"], tty=p["tty"], cpu=p["cpu"], mem_mb=p["rss_mb"],
                              age=fmt_age(p["etime"]), tool=p["tool"],
                              tool_name=AGENTS.get(p["tool"], {}).get("name", p["tool"]),
                              session_id=sid, match=how, cwd=p["cwd"],
                              label=f"{p['tool']}@{base}",
+                             title=manual_title or "",
+                             title_source="manual" if manual_title else "",
                              digest=digest, last_active=int(last_active)))
     sessions.sort(key=lambda x: x["tty"])
     # 同一 session_id 去重:存在「原进程 + --resume 副本」并存的窗口期,保留占用更大的进程
@@ -386,7 +413,8 @@ def build_cmds(entries):
             cmd = f"codex resume {sid}"
         else:
             cmd = tool
-        items.append((label, cwd, cmd))
+        tab_name = s.get("title") or label  # iTerm2 tab 名优先用用户命名
+        items.append((tab_name, cwd, cmd))
     return items, skipped
 
 
@@ -460,6 +488,58 @@ def cmd_new(tool, cwd):
         sh(["tmux", "new-window", "-t", "aihub", "-c", cwd, tool])
     iterm_open_tabs([("tmux", os.path.expanduser("~"), "tmux attach-session -t aihub")])
     print(f"[✓] 已新建 {tool} 会话({cwd})并 attach")
+
+
+def cmd_rename(key, title):
+    """设置/清除会话标题(留空清除,回退目录名)"""
+    t = load_titles()
+    if title.strip():
+        t[key] = title.strip()[:60]
+        print(f"[✓] 已命名: {title.strip()[:60]}")
+    else:
+        t.pop(key, None)
+        print("[✓] 已清除命名")
+    save_titles(t)
+
+
+def cmd_preview(tool, cwd, sid, limit=8):
+    """hover 预览:会话尾部最近的用户/AI 对话片段"""
+    if tool == "claude":
+        f = os.path.join(CLAUDE_DIR, munge(cwd), sid + ".jsonl")
+        if not os.path.exists(f):
+            print("[]")
+            return
+    else:
+        hits = glob.glob(os.path.join(CODEX_DIR, "**", f"rollout-*-{sid}.jsonl"), recursive=True)
+        if not hits:
+            print("[]")
+            return
+        f = hits[0]
+    try:
+        size = os.path.getsize(f)
+        with open(f, "rb") as fh:
+            fh.seek(max(0, size - 262144))  # 尾部 256KB 足够最近几轮对话
+            lines = fh.read().decode("utf-8", "ignore").splitlines()
+    except OSError:
+        print("[]")
+        return
+    msgs = []
+    for line in lines:
+        line = line.strip()
+        if not line.startswith("{") or '"type"' not in line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if obj.get("isSidechain"):  # 子 agent 对话不混入
+            continue
+        role, text = extract_text(obj)
+        if not text or role not in ("user", "assistant"):
+            continue
+        ts = obj.get("timestamp") or ""
+        msgs.append(dict(role=role, text=text[:200], ts=ts))
+    print(json.dumps(msgs[-limit:], ensure_ascii=False))
 
 
 def cmd_focus(tty):
@@ -557,10 +637,13 @@ def cmd_history(limit=40):
     for it in items[:limit]:
         cwd = first_line_cwd(it["path"]) or (unmunge(it["munged"]) if it["munged"] else HOME)
         digest, _ = last_message(it["tool"], cwd, it["sid"], dcache)
+        manual_title = load_titles().get(it["sid"])
         out.append(dict(session_id=it["sid"], tool=it["tool"], cwd=cwd, digest=digest,
                         last_active=int(it["mtime"]), size_mb=round(it["size"] / 1048576, 1),
                         alive=it["sid"] in alive_ids,
-                        label=f"{it['tool']}@{os.path.basename(cwd.rstrip('/')) or 'home'}"))
+                        label=f"{it['tool']}@{os.path.basename(cwd.rstrip('/')) or 'home'}",
+                        title=manual_title or "",
+                        title_source="manual" if manual_title else ""))
     print(json.dumps(dict(sessions=out), ensure_ascii=False))
 
 
@@ -747,6 +830,16 @@ def main():
             print("[!] 用法: focus <tty>")
             sys.exit(1)
         cmd_focus(sys.argv[2])
+    elif op == "rename":
+        if len(sys.argv) < 4:
+            print("[!] 用法: rename <session_id> <标题(留空清除)>")
+            sys.exit(1)
+        cmd_rename(sys.argv[2], " ".join(sys.argv[3:]))
+    elif op == "preview":
+        if len(sys.argv) < 5:
+            print("[!] 用法: preview <claude|codex> <cwd> <session_id>")
+            sys.exit(1)
+        cmd_preview(sys.argv[2], sys.argv[3], sys.argv[4])
     elif op == "kill":
         if len(sys.argv) < 3:
             print("[!] 用法: kill <pid>")
