@@ -119,6 +119,17 @@ final class HubVM: ObservableObject {
     private var itermAlive = true
 
     private init() {
+        // 关闭最后一个常规窗口 → 退到菜单栏模式(不占 Dock);菜单栏可随时唤回
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: nil, queue: .main
+        ) { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                let regular = NSApp.windows.filter { $0.canBecomeMain && $0.isVisible }
+                if regular.isEmpty, NSApp.activationPolicy() == .regular {
+                    NSApp.setActivationPolicy(.accessory)
+                }
+            }
+        }
         // 前台 5s 刷新;应用处于后台时降频到 ~30s,几乎零开销
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
             Task { @MainActor in
@@ -145,6 +156,14 @@ final class HubVM: ObservableObject {
 
     func autoSave() {
         DispatchQueue.global(qos: .utility).async { _ = runHelper(["save", "--auto"]) }
+    }
+
+    func focus(tty: String) {
+        status = "🖥️ 正在定位 \(tty)…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            _ = runHelper(["focus", tty])
+            DispatchQueue.main.async { self?.status = "✅ 已在 iTerm2 定位 \(tty)" }
+        }
     }
 
     func refresh() {
@@ -893,6 +912,23 @@ struct ContentView: View {
                             SessionRow(s: s, selected: vm.selectedPid == s.pid,
                                        onSelect: { vm.selectedPid = (vm.selectedPid == s.pid) ? nil : s.pid },
                                        onCopy: { vm.copyId(s) })
+                                .contextMenu {
+                                    Button { vm.focus(tty: s.tty) } label: {
+                                        Label("跳转到该终端", systemImage: "arrow.right.circle")
+                                    }
+                                    Button { NSWorkspace.shared.open(URL(fileURLWithPath: s.cwd)) } label: {
+                                        Label("在 Finder 打开目录", systemImage: "folder")
+                                    }
+                                    if !s.session_id.isEmpty {
+                                        Button { vm.copyId(s) } label: {
+                                            Label("复制会话 ID", systemImage: "doc.on.doc")
+                                        }
+                                    }
+                                    Divider()
+                                    Button(role: .destructive) { killTarget = s } label: {
+                                        Label("结束会话(历史保留)", systemImage: "stop.circle")
+                                    }
+                                }
                         }
                     }
                     .padding(.horizontal, 16).padding(.bottom, 8)
@@ -1239,6 +1275,7 @@ struct MenuBarContent: View {
         }
         Divider()
         Button("打开主窗口") {
+            NSApp.setActivationPolicy(.regular)  // 从菜单栏模式唤回,恢复 Dock 图标
             openWindow(id: "main")
             NSApp.activate(ignoringOtherApps: true)
         }
