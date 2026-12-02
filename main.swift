@@ -130,6 +130,14 @@ final class HubVM: ObservableObject {
         if cpuHist.count > 72 { cpuHist.removeFirst(cpuHist.count - 72) }  // ~6 分钟 @5s
         if memHist.count > 72 { memHist.removeFirst(memHist.count - 72) }
     }
+
+    /// 内存趋势的参考上限(随峰值缓涨不回缩,刻度稳定可读)
+    var memSparkMax: Double {
+        let peak = memHist.max() ?? 0
+        var ref = max(peak * 1.25, 1024)
+        ref = (ref / 256).rounded(.up) * 256  // 取整到 256 的倍数
+        return ref
+    }
     private var lastAutoSave = Date.distantPast
     private var itermAlive = true
 
@@ -421,6 +429,9 @@ struct StatCard: View {
     let label: String
     let tint: Color
     var spark: [Double]? = nil
+    var sparkMax: Double? = nil
+    var sparkMaxLabel: String = ""
+    var bars: [(mem: Double, tool: String)]? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .center, spacing: 8) {
@@ -429,8 +440,11 @@ struct StatCard: View {
                     .monospacedDigit()
                     .foregroundStyle(tint)
                 Spacer(minLength: 4)
-                if let spark {
-                    Sparkline(values: spark, tint: tint)
+                if let bars {
+                    MiniBars(entries: bars)
+                        .frame(width: 94, height: 28)
+                } else if let spark {
+                    Sparkline(values: spark, tint: tint, maxRef: sparkMax, maxLabel: sparkMaxLabel)
                         .frame(width: 94, height: 28)
                 }
             }
@@ -445,20 +459,31 @@ struct StatCard: View {
     }
 }
 
-/// 迷你趋势折线:渐变填充 + 描边,归一化到自身峰值
+/// 迷你趋势折线:渐变填充 + 网格线 + 参考上限刻度(直观看总量)
 struct Sparkline: View {
     let values: [Double]
     let tint: Color
+    var maxRef: Double? = nil     // 固定参考上限(CPU=100);nil 则用自身峰值
+    var maxLabel: String = ""     // 右上角刻度标注
     var body: some View {
         GeometryReader { g in
             let w = g.size.width, h = g.size.height
-            if values.count > 1 {
-                let mx = max(values.max() ?? 1, 0.001)
-                let pts = values.enumerated().map { (i, v) -> CGPoint in
-                    CGPoint(x: w * CGFloat(i) / CGFloat(values.count - 1),
-                            y: h - 2 - (h - 5) * CGFloat(min(v / mx, 1)))
-                }
-                ZStack {
+            let mx = maxRef ?? max(values.max() ?? 1, 0.001)
+            ZStack(alignment: .topTrailing) {
+                if values.count > 1 {
+                    // 参考网格(25% / 50% / 75%)
+                    Path { p in
+                        for frac in [0.25, 0.5, 0.75] {
+                            let y = h - 2 - (h - 5) * frac
+                            p.move(to: CGPoint(x: 0, y: y))
+                            p.addLine(to: CGPoint(x: w, y: y))
+                        }
+                    }
+                    .stroke(Color.white.opacity(0.12), style: StrokeStyle(lineWidth: 0.5, dash: [2, 2]))
+                    let pts = values.enumerated().map { (i, v) -> CGPoint in
+                        CGPoint(x: w * CGFloat(i) / CGFloat(values.count - 1),
+                                y: h - 2 - (h - 5) * CGFloat(min(v / mx, 1)))
+                    }
                     Path { p in
                         p.move(to: CGPoint(x: pts[0].x, y: h))
                         pts.forEach { p.addLine(to: $0) }
@@ -471,13 +496,37 @@ struct Sparkline: View {
                         pts.dropFirst().forEach { p.addLine(to: $0) }
                     }
                     .stroke(tint, lineWidth: 1.3)
+                } else {
+                    Text("采集中…")
+                        .font(.system(size: 8.5))
+                        .foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            } else {
-                Text("采集中…")
-                    .font(.system(size: 8.5))
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if !maxLabel.isEmpty {
+                    Text(maxLabel)
+                        .font(.system(size: 7.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .offset(x: -1, y: -2)
+                }
             }
+        }
+    }
+}
+
+/// 活跃会话柱状图:一柱一会话(高=内存,色=agent)
+struct MiniBars: View {
+    let entries: [(mem: Double, tool: String)]
+    var body: some View {
+        GeometryReader { g in
+            let mx = max(entries.map(\.mem).max() ?? 1, 1)
+            HStack(alignment: .bottom, spacing: 1.5) {
+                ForEach(entries.indices, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(agentMeta(entries[i].tool).color.opacity(0.85))
+                        .frame(height: max(2, (g.size.height - 2) * CGFloat(min(entries[i].mem / mx, 1))))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
     }
 }
@@ -593,15 +642,21 @@ struct SessionRow: View {
     @State private var hover = false
     @State private var previewMsgs: [PreviewMsg] = []
     @State private var previewOn = false
+    @State private var loadingPreview = false
     @State private var openTask: DispatchWorkItem?
     @State private var closeTask: DispatchWorkItem?
     @State private var hoveringRow = false
     @State private var hoveringPopover = false
 
-    /// 摘要进入:500ms 防抖后打开(扫过列表不误触)
+    /// 摘要进入:500ms 防抖后打开(扫过列表不误触);打开即显示加载态
     private func hoverDigest(_ over: Bool) {
         guard over, !previewOn, !s.session_id.isEmpty else { return }
-        let task = DispatchWorkItem { loadPreview() }
+        let task = DispatchWorkItem {
+            previewMsgs = []
+            loadingPreview = true
+            previewOn = true  // 立即弹出加载动画,数据到位后替换
+            loadPreview()
+        }
         openTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: task)
     }
@@ -624,7 +679,8 @@ struct SessionRow: View {
     private func loadPreview() {
         HubVM.shared.preview(tool: s.tool, cwd: s.cwd, sid: s.session_id) { msgs in
             previewMsgs = msgs
-            previewOn = !msgs.isEmpty
+            loadingPreview = false
+            if msgs.isEmpty { previewOn = false }
         }
     }
 
@@ -732,7 +788,7 @@ struct SessionRow: View {
             if over { cancelClose() } else { scheduleClose() }
         }
         .popover(isPresented: $previewOn, arrowEdge: .bottom) {
-            PreviewPopover(msgs: previewMsgs, label: s.displayTitle)
+            PreviewPopover(msgs: previewMsgs, label: s.displayTitle, loading: loadingPreview)
                 .onHover { over in
                     hoveringPopover = over
                     if over { cancelClose() } else { scheduleClose() }
@@ -815,9 +871,11 @@ struct AgentChips: View {
     @Binding var active: String
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(items, id: \.tool) { item in
+        let sorted = items.sorted { $0.count > $1.count }  // 有会话的优先露出
+        let visible = Array(sorted.prefix(5))
+        let rest = Array(sorted.dropFirst(5))
+        HStack(spacing: 8) {
+                ForEach(visible, id: \.tool) { item in
                     let meta = agentMeta(item.tool)
                     let on = active == item.tool
                     let dim = item.count == 0  // 无会话的 agent:灰显但可点,让人知道支持哪些
@@ -844,9 +902,36 @@ struct AgentChips: View {
                     }
                     .buttonStyle(.plain)
                 }
+            if !rest.isEmpty {
+                Menu {
+                    ForEach(rest, id: \.tool) { item in
+                        Button {
+                            active = item.tool
+                        } label: {
+                            Label("\(agentMeta(item.tool).name) · \(item.count)",
+                                  systemImage: item.count > 0 ? "circle.fill" : "circle")
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("+\(rest.count)")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 9).padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.04)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.12)))
+                    .contentShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("查看其余 \(rest.count) 种支持的 agent")
             }
-            .padding(.horizontal, 16)
         }
+        .padding(.horizontal, 16)
         .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -1084,13 +1169,16 @@ struct ContentView: View {
             .padding(.horizontal, 16).padding(.bottom, 10)
 
             if tab == 0 {
-            // 汇总卡片(CPU/内存带实时趋势迷你图)
+            // 汇总卡片:会话柱状图 + CPU/内存趋势(网格与参考上限)
             HStack(spacing: 10) {
-                StatCard(value: "\(vm.totals.count)", label: "活跃会话", tint: .primary)
+                StatCard(value: "\(vm.totals.count)", label: "活跃会话", tint: .primary,
+                         bars: vm.sessions.map { ($0.mem_mb, $0.tool) })
                 StatCard(value: String(format: "%.1f%%", vm.totals.cpu), label: "合计 CPU",
-                         tint: Color.load(vm.totals.cpu / 400), spark: vm.cpuHist)
+                         tint: Color.load(vm.totals.cpu / 400), spark: vm.cpuHist,
+                         sparkMax: 100, sparkMaxLabel: "100%")
                 StatCard(value: String(format: "%.0f MB", vm.totals.mem_mb), label: "合计内存",
-                         tint: vm.totals.mem_mb > 1500 ? .warn : .primary, spark: vm.memHist)
+                         tint: vm.totals.mem_mb > 1500 ? .warn : .primary, spark: vm.memHist,
+                         sparkMax: vm.memSparkMax, sparkMaxLabel: "\(Int(vm.memSparkMax))M")
             }
             .padding(.horizontal, 16).padding(.bottom, 10)
 
@@ -1420,6 +1508,7 @@ struct PreviewMsg: Decodable, Identifiable {
 struct PreviewPopover: View {
     let msgs: [PreviewMsg]
     let label: String
+    var loading = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1432,6 +1521,14 @@ struct PreviewPopover: View {
             }
             .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
             Divider().overlay(Color.white.opacity(0.08))
+            if loading {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在读取最近对话…").font(.system(size: 11)).foregroundStyle(.tertiary)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 140)
+            } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(msgs) { m in
@@ -1450,6 +1547,7 @@ struct PreviewPopover: View {
                 .padding(.horizontal, 12).padding(.vertical, 10)
             }
             .frame(height: 320)  // 固定高度:popover 在窗口边缘空间不足时不再压缩裁切内容
+            }
         }
         .frame(width: 500)
         .background(Color(red: 0.12, green: 0.13, blue: 0.16))
