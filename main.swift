@@ -507,11 +507,27 @@ struct AgentLogo: View {
     }
 }
 
+/// 行内小操作按钮(带 tooltip,悬停有底色反馈)
+func rowAction(_ icon: String, help tip: String, tint: Color = Color(white: 0.72),
+               action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        Image(systemName: icon)
+            .font(.system(size: 12, weight: .medium))
+            .frame(width: 25, height: 24)
+            .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .foregroundStyle(tint)
+    .help(tip)
+}
+
 struct SessionRow: View {
     let s: SessionData.S
     let selected: Bool
     let onSelect: () -> Void
     let onCopy: () -> Void
+    var onRename: () -> Void = {}
+    var onKill: () -> Void = {}
     @State private var hover = false
     @State private var previewMsgs: [PreviewMsg] = []
     @State private var previewOn = false
@@ -625,6 +641,18 @@ struct SessionRow: View {
                 .font(.system(size: 11, design: .rounded))
                 .foregroundStyle(.tertiary)
                 .frame(width: 56, alignment: .trailing)
+            // 行内操作按钮:常驻淡显,悬停/选中时高亮
+            HStack(spacing: 0) {
+                rowAction("pencil", help: "重命名会话") { onRename() }
+                rowAction("arrow.right.circle", help: "跳转到 iTerm2 对应标签页") {
+                    HubVM.shared.focus(tty: s.tty)
+                }
+                rowAction("folder", help: "在 Finder 打开工作目录") {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: s.cwd))
+                }
+                rowAction("stop.circle", help: "结束会话(历史保留)", tint: Color.danger.opacity(0.85)) { onKill() }
+            }
+            .opacity(hover || selected ? 1 : 0.32)
         }
         .padding(.horizontal, 13).padding(.vertical, 9)
         .background {
@@ -658,6 +686,7 @@ struct HistoryRow: View {
     let selected: Bool
     let onSelect: () -> Void
     let onResume: () -> Void
+    var onRename: () -> Void = {}
     @State private var hover = false
 
     var body: some View {
@@ -696,6 +725,12 @@ struct HistoryRow: View {
                 .font(.system(size: 11, design: .rounded))
                 .foregroundStyle(.tertiary)
                 .frame(width: 96, alignment: .trailing)
+            HStack(spacing: 0) {
+                rowAction("arrow.uturn.backward.circle", help: "复活此会话(iTerm2 打开并恢复)",
+                          tint: Color.claude.opacity(0.9)) { onResume() }
+                rowAction("pencil", help: "重命名会话") { onRename() }
+            }
+            .opacity(hover || selected ? 1 : 0.32)
         }
         .padding(.horizontal, 13).padding(.vertical, 9)
         .background {
@@ -948,6 +983,7 @@ struct ContentView: View {
     @State private var renameSession: SessionData.S?
     @State private var renameHistory: HistoryData.H?
     @State private var renameText = ""
+    @State private var showHelp = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -963,8 +999,16 @@ struct ContentView: View {
                 Text(vm.status)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle
-                    )
+                    .lineLimit(1).truncationMode(.middle)
+                Button {
+                    showHelp = true
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .help("功能速览")
             }
             .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 12)
 
@@ -1005,7 +1049,12 @@ struct ContentView: View {
                         ForEach(vm.sessions.filter { $0.tool == vm.activeTool }) { s in
                             SessionRow(s: s, selected: vm.selectedPid == s.pid,
                                        onSelect: { vm.selectedPid = (vm.selectedPid == s.pid) ? nil : s.pid },
-                                       onCopy: { vm.copyId(s) })
+                                       onCopy: { vm.copyId(s) },
+                                       onRename: {
+                                           renameSession = s
+                                           renameText = s.title ?? ""
+                                       },
+                                       onKill: { killTarget = s })
                                 .contextMenu {
                                     Button {
                                         renameSession = s
@@ -1096,7 +1145,11 @@ struct ContentView: View {
                             ForEach(vm.history.filter { $0.tool == vm.activeHistTool }) { h in
                                 HistoryRow(h: h, selected: vm.selectedHist == h.session_id,
                                            onSelect: { vm.selectedHist = (vm.selectedHist == h.session_id) ? nil : h.session_id },
-                                           onResume: { vm.resume(h) })
+                                           onResume: { vm.resume(h) },
+                                           onRename: {
+                                               renameHistory = h
+                                               renameText = h.title ?? ""
+                                           })
                                     .contextMenu {
                                         Button {
                                             renameHistory = h
@@ -1165,6 +1218,31 @@ struct ContentView: View {
         .sheet(isPresented: $restoring) {
             RestoreSheet(vm: vm)
         }
+        .sheet(isPresented: $showHelp) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("功能速览").font(.system(size: 15, weight: .bold))
+                VStack(alignment: .leading, spacing: 10) {
+                    helpRow("✏️ ⤴ 📁 ⛔", "会话行右侧按钮:重命名 / 跳转到 iTerm2 对应标签 / Finder 打开目录 / 结束(历史保留)")
+                    helpRow("悬停摘要行", "停留半秒弹出最近对话预览(时间正序,最下为最新);鼠标可滑入弹窗阅读")
+                    helpRow("单击 / 双击行", "单击选中;双击复制会话 ID")
+                    helpRow("右键菜单", "完整操作:重命名 / 跳转 / Finder / 复制 ID / 结束")
+                    helpRow("顶部 Agent 芯片", "按 Claude / Codex / Gemini 切换过滤")
+                    helpRow("底部按钮", "保存快照(每 10 分钟也会自动保存)/ 一键恢复(可勾选)/ 回收闲置会话")
+                    helpRow("菜单栏图标", "实时汇总资源;内存超 1.5GB 变 ⚠️ 提醒;关闭主窗口后退驻菜单栏")
+                }
+                .padding(14)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.04)))
+                HStack {
+                    Spacer()
+                    Button("知道了") { showHelp = false }
+                        .buttonStyle(HubButtonStyle(tint: .claude, filled: true))
+                }
+            }
+            .padding(20)
+            .frame(width: 560)
+            .background(Color.bgDeep.ignoresSafeArea())
+            .preferredColorScheme(.dark)
+        }
         .sheet(isPresented: Binding(
             get: { renameSession != nil || renameHistory != nil },
             set: { if !$0 { renameSession = nil; renameHistory = nil } })) {
@@ -1208,6 +1286,17 @@ struct ContentView: View {
         .onAppear { vm.refresh() }
         .onChange(of: tab) { newValue in
             if newValue == 1 { vm.loadHistory() }
+        }
+    }
+
+    private func helpRow(_ key: String, _ desc: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(key).font(.system(size: 12, weight: .semibold))
+                .frame(width: 118, alignment: .leading)
+                .foregroundStyle(Color.claude.opacity(0.9))
+            Text(desc).font(.system(size: 12)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
     }
 
