@@ -462,6 +462,29 @@ def cmd_new(tool, cwd):
     print(f"[✓] 已新建 {tool} 会话({cwd})并 attach")
 
 
+def cmd_focus(tty):
+    """在 iTerm2 中定位并激活指定 tty 对应的会话 tab"""
+    script = f'''
+tell application "iTerm2"
+    activate
+    repeat with w in windows
+        repeat with t in tabs of w
+            repeat with s in sessions of t
+                if tty of s is "/dev/{tty}" then
+                    select w
+                    select t
+                    return
+                end if
+            end repeat
+        end repeat
+    end repeat
+end tell'''
+    out = sh(["osascript", "-e", script], timeout=15)
+    if out:
+        print(f"[osascript] {out}")
+    print(f"[✓] 已定位 {tty}")
+
+
 def cmd_kill(pid):
     pid = int(pid)
     try:
@@ -719,6 +742,11 @@ def main():
             print("[!] 用法: resume <claude|codex> <cwd> <session_id>")
             sys.exit(1)
         cmd_resume(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif op == "focus":
+        if len(sys.argv) < 3:
+            print("[!] 用法: focus <tty>")
+            sys.exit(1)
+        cmd_focus(sys.argv[2])
     elif op == "kill":
         if len(sys.argv) < 3:
             print("[!] 用法: kill <pid>")
