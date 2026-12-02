@@ -42,6 +42,8 @@ echo "[4/4] 完成 ✅  运行: open AISessionHub.app"
 
 # 已安装到 /Applications 时自动同步更新(保持安装版为最新)
 if [ -d "/Applications/AI Session Hub.app" ]; then
+    pkill -f "/Applications/AI Session Hub.app/Contents/MacOS" 2>/dev/null || true
+    sleep 1  # 先停进程再替换:运行中被替换会因代码签名失效被系统杀死
     rm -rf "/Applications/AI Session Hub.app"
     cp -R AISessionHub.app "/Applications/AI Session Hub.app"
     codesign --force -s - "/Applications/AI Session Hub.app" 2>/dev/null
