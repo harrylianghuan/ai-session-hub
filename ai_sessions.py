@@ -502,7 +502,7 @@ def cmd_rename(key, title):
     save_titles(t)
 
 
-def cmd_preview(tool, cwd, sid, limit=8):
+def cmd_preview(tool, cwd, sid, limit=10):
     """hover 预览:会话尾部最近的用户/AI 对话片段"""
     if tool == "claude":
         f = os.path.join(CLAUDE_DIR, munge(cwd), sid + ".jsonl")
@@ -518,7 +518,7 @@ def cmd_preview(tool, cwd, sid, limit=8):
     try:
         size = os.path.getsize(f)
         with open(f, "rb") as fh:
-            fh.seek(max(0, size - 262144))  # 尾部 256KB 足够最近几轮对话
+            fh.seek(max(0, size - 1048576))  # 尾部 1MB:容纳超长消息挤占后仍有完整多轮
             lines = fh.read().decode("utf-8", "ignore").splitlines()
     except OSError:
         print("[]")
@@ -538,7 +538,7 @@ def cmd_preview(tool, cwd, sid, limit=8):
         if not text or role not in ("user", "assistant"):
             continue
         ts = obj.get("timestamp") or ""
-        msgs.append(dict(role=role, text=text[:200], ts=ts))
+        msgs.append(dict(role=role, text=text[:400], ts=ts))
     print(json.dumps(msgs[-limit:], ensure_ascii=False))
 
 
