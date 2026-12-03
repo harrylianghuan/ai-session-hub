@@ -69,6 +69,20 @@ func fmtAgo(_ ts: Double) -> String {
     return String(format: "%.1fd 前", s / 86400)
 }
 
+struct TrashItem: Decodable, Identifiable {
+    let sid: String
+    let tool: String
+    let cwd: String?
+    let title: String?
+    let deleted_at: String
+    let size_mb: Double
+    var id: String { sid }
+}
+
+struct TrashList: Decodable {
+    let sessions: [TrashItem]
+}
+
 func pythonPath() -> String {
     let candidates = [
         "/opt/homebrew/bin/python3.13",
@@ -199,6 +213,61 @@ final class HubVM: ObservableObject {
                 self?.status = out.isEmpty ? "✅ 完成" : String(out.suffix(120))
                 self?.refresh()
                 self?.loadHistory()
+            }
+        }
+    }
+
+    @Published var trashItems: [TrashItem] = []
+
+    func loadTrash() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let out = runHelper(["trash-list"])
+            DispatchQueue.main.async {
+                self?.trashItems = (try? JSONDecoder().decode(TrashList.self, from: Data(out.utf8)))?.sessions ?? []
+            }
+        }
+    }
+
+    func trash(tool: String, cwd: String, sid: String) {
+        status = "🗑️ 正在移入回收站…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let out = runHelper(["trash", tool, cwd, sid])
+            DispatchQueue.main.async {
+                self?.status = out.isEmpty ? "✅ 已移入回收站" : String(out.suffix(120))
+                self?.loadHistory()
+                self?.loadTrash()
+            }
+        }
+    }
+
+    func trashRestore(_ sid: String) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            _ = runHelper(["trash-restore", sid])
+            DispatchQueue.main.async {
+                self?.status = "♻️ 已恢复会话"
+                self?.loadHistory()
+                self?.loadTrash()
+            }
+        }
+    }
+
+    func trashPurge(_ sid: String) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            _ = runHelper(["trash-purge", sid])
+            DispatchQueue.main.async {
+                self?.status = "已彻底删除"
+                self?.loadHistory()
+                self?.loadTrash()
+            }
+        }
+    }
+
+    func trashEmpty() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            _ = runHelper(["trash-empty"])
+            DispatchQueue.main.async {
+                self?.status = "回收站已清空"
+                self?.loadTrash()
             }
         }
     }
@@ -828,6 +897,7 @@ struct HistoryRow: View {
     let onSelect: () -> Void
     let onResume: () -> Void
     var onRename: () -> Void = {}
+    var onTrash: () -> Void = {}
     @State private var hover = false
     @State private var previewMsgs: [PreviewMsg] = []
     @State private var previewOn = false
@@ -912,6 +982,9 @@ struct HistoryRow: View {
                 rowAction("arrow.uturn.backward.circle", help: "复活此会话(iTerm2 打开并恢复)",
                           tint: Color.claude.opacity(0.9)) { onResume() }
                 rowAction("pencil", help: "重命名会话") { onRename() }
+                if !h.alive {  // 运行中的会话禁止删除(进程还在写文件)
+                    rowAction("trash", help: "移入回收站", tint: Color.danger.opacity(0.8)) { onTrash() }
+                }
             }
             .opacity(hover || selected ? 1 : 0.32)
         }
@@ -1254,58 +1327,12 @@ struct ContentView: View {
     @State private var renameHistory: HistoryData.H?
     @State private var renameText = ""
     @State private var showHelp = false
+    @State private var showTrash = false
+    @State private var trashTarget: HistoryData.H?
     @State private var sortOrder = 0   // 0 默认(tty) 1 CPU 2 内存 3 最近活动
     @State private var statusFilter = 0  // 0 全部 1 闲置 2 高占用
 
-    /// 运行页列表:agent 过滤 + 状态筛选 + 排序 + 置顶优先
-    private var runList: [SessionData.S] {
-        var l = vm.sessions.filter { $0.tool == vm.activeTool }
-        if statusFilter == 1 { l = l.filter(\.isIdle) }
-        if statusFilter == 2 { l = l.filter { $0.cpu > 10 || $0.mem_mb > 200 } }
-        switch sortOrder {
-        case 1: l.sort { $0.cpu > $1.cpu }
-        case 2: l.sort { $0.mem_mb > $1.mem_mb }
-        case 3: l.sort { ($0.last_active ?? 0) > ($1.last_active ?? 0) }
-        default: break  // tty 序(后端已排)
-        }
-        return l.filter { $0.pinned == true } + l.filter { $0.pinned != true }  // 置顶永远最前
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            // 顶部:标题 + 状态
-            HStack {
-                HStack(spacing: 8) {
-                    Circle().fill(Color.ok).frame(width: 7, height: 7)
-                        .shadow(color: Color.ok.opacity(0.8), radius: 3)
-                    Text("AI Session Hub")
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                }
-                Spacer()
-                Text(vm.status)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle)
-                Button {
-                    showHelp = true
-                } label: {
-                    Image(systemName: "questionmark.circle")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-                .help("功能速览")
-            }
-            .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 12)
-
-            Picker("", selection: $tab) {
-                Text("运行中").tag(0)
-                Text("历史会话").tag(1)
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16).padding(.bottom, 10)
-
-            if tab == 0 {
+    @ViewBuilder private var runTabPage: some View {
             // 汇总卡片:会话柱状图 + CPU/内存趋势(网格与参考上限)
             HStack(spacing: 10) {
                 StatCard(value: "\(vm.totals.count)", label: "活跃会话", tint: .primary,
@@ -1389,7 +1416,9 @@ struct ContentView: View {
                     .padding(.horizontal, 16).padding(.bottom, 8)
                 }
             }
-            } else {
+    }
+
+    @ViewBuilder private var histTabPage: some View {
                 // 全文搜索框
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
@@ -1410,6 +1439,21 @@ struct ContentView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    Button {
+                        showTrash = true
+                        vm.loadTrash()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "trash")
+                            if !vm.trashItems.isEmpty {
+                                Text("\(vm.trashItems.count)").monospacedDigit()
+                            }
+                        }
+                        .font(.system(size: 11))
+                        .foregroundStyle(vm.trashItems.isEmpty ? Color.secondary.opacity(0.6) : Color.warn)
+                    }
+                    .buttonStyle(.plain)
+                    .help("回收站(已删除的会话)")
                 }
                 .padding(.horizontal, 10).padding(.vertical, 7)
                 .background(RoundedRectangle(cornerRadius: 9).fill(Color.cardBg))
@@ -1458,8 +1502,16 @@ struct ContentView: View {
                                            onRename: {
                                                renameHistory = h
                                                renameText = h.title ?? ""
-                                           })
+                                           },
+                                           onTrash: { trashTarget = h })
                                     .contextMenu {
+                                        if !h.alive {
+                                            Button(role: .destructive) {
+                                                trashTarget = h
+                                            } label: {
+                                                Label("移入回收站", systemImage: "trash")
+                                            }
+                                        }
                                         Button {
                                             renameHistory = h
                                             renameText = h.title ?? ""
@@ -1478,6 +1530,60 @@ struct ContentView: View {
                         .padding(.horizontal, 16).padding(.bottom, 8)
                     }
                 }
+    }
+
+    /// 运行页列表:agent 过滤 + 状态筛选 + 排序 + 置顶优先
+    private var runList: [SessionData.S] {
+        var l = vm.sessions.filter { $0.tool == vm.activeTool }
+        if statusFilter == 1 { l = l.filter(\.isIdle) }
+        if statusFilter == 2 { l = l.filter { $0.cpu > 10 || $0.mem_mb > 200 } }
+        switch sortOrder {
+        case 1: l.sort { $0.cpu > $1.cpu }
+        case 2: l.sort { $0.mem_mb > $1.mem_mb }
+        case 3: l.sort { ($0.last_active ?? 0) > ($1.last_active ?? 0) }
+        default: break  // tty 序(后端已排)
+        }
+        return l.filter { $0.pinned == true } + l.filter { $0.pinned != true }  // 置顶永远最前
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 顶部:标题 + 状态
+            HStack {
+                HStack(spacing: 8) {
+                    Circle().fill(Color.ok).frame(width: 7, height: 7)
+                        .shadow(color: Color.ok.opacity(0.8), radius: 3)
+                    Text("AI Session Hub")
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                }
+                Spacer()
+                Text(vm.status)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                Button {
+                    showHelp = true
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .help("功能速览")
+            }
+            .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 12)
+
+            Picker("", selection: $tab) {
+                Text("运行中").tag(0)
+                Text("历史会话").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16).padding(.bottom, 10)
+
+            if tab == 0 {
+                runTabPage
+            } else {
+                histTabPage
             }
 
             Divider().overlay(Color.cardStroke).padding(.top, 4)
@@ -1526,6 +1632,21 @@ struct ContentView: View {
         .frame(minWidth: 880, minHeight: 540)
         .sheet(isPresented: $restoring) {
             RestoreSheet(vm: vm)
+        }
+        .alert("移入回收站?", isPresented: Binding(
+            get: { trashTarget != nil }, set: { if !$0 { trashTarget = nil } })) {
+            Button("移入", role: .destructive) {
+                if let t = trashTarget {
+                    vm.trash(tool: t.tool, cwd: t.cwd, sid: t.session_id)
+                }
+                trashTarget = nil
+            }
+            Button("取消", role: .cancel) { trashTarget = nil }
+        } message: {
+            Text("「\(trashTarget?.displayTitle ?? "")」将移入回收站,命名与置顶保留,可随时恢复;彻底删除需在回收站中另行操作")
+        }
+        .sheet(isPresented: $showTrash) {
+            TrashSheet(vm: vm)
         }
         .sheet(isPresented: $showHelp) {
             VStack(alignment: .leading, spacing: 14) {
@@ -1826,6 +1947,119 @@ struct RestoreSheet: View {
         UserDefaults.standard.set(Array(selected), forKey: "lastRestoreSelection")
         vm.restore(useTmux: tmux, only: Array(selected))
         dismiss()
+    }
+}
+
+// MARK: - 回收站面板
+
+struct TrashSheet: View {
+    @ObservedObject var vm: HubVM
+    @Environment(\.dismiss) private var dismiss
+    @State private var purgeTarget: TrashItem?
+    @State private var confirmEmpty = false
+
+    private func displayName(_ item: TrashItem) -> String {
+        if let t = item.title, !t.isEmpty { return t }
+        return String(item.sid.prefix(16)) + "…"
+    }
+
+    private var purgeName: String {
+        guard let t = purgeTarget else { return "" }
+        if let title = t.title, !title.isEmpty { return title }
+        return String(t.sid.prefix(12))
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("回收站").font(.system(size: 15, weight: .bold))
+                Text("· \(vm.trashItems.count) 项").font(.system(size: 11)).foregroundStyle(.tertiary)
+                Spacer()
+                Button {
+                    confirmEmpty = true
+                } label: {
+                    Label("清空", systemImage: "trash")
+                        .font(.system(size: 11.5))
+                }
+                .buttonStyle(HubButtonStyle(tint: .danger, filled: false))
+                .disabled(vm.trashItems.isEmpty)
+            }
+            if vm.trashItems.isEmpty {
+                VStack(spacing: 8) {
+                    Text("🗑").font(.system(size: 32))
+                    Text("回收站是空的").foregroundStyle(.secondary)
+                }
+                .frame(maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(vm.trashItems) { item in
+                            HStack(spacing: 10) {
+                                AgentLogo(tool: item.tool, size: 22)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(displayName(item))
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .lineLimit(1)
+                                    Text("删除于 \(item.deleted_at) · \(String(format: "%.1f", item.size_mb)) MB")
+                                        .font(.system(size: 10)).foregroundStyle(.tertiary)
+                                    if let cwd = item.cwd, !cwd.isEmpty {
+                                        Text(cwd).font(.system(size: 9.5)).foregroundStyle(.tertiary)
+                                            .lineLimit(1).truncationMode(.middle)
+                                    }
+                                }
+                                Spacer()
+                                Button {
+                                    vm.trashRestore(item.sid)
+                                } label: {
+                                    Label("恢复", systemImage: "arrow.uturn.backward")
+                                        .font(.system(size: 11))
+                                }
+                                .buttonStyle(HubButtonStyle(tint: .ok, filled: false))
+                                Button {
+                                    purgeTarget = item
+                                } label: {
+                                    Image(systemName: "xmark.bin")
+                                        .font(.system(size: 11))
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Color.danger.opacity(0.85))
+                                .help("彻底删除(不可恢复)")
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                            .background(RoundedRectangle(cornerRadius: 9).fill(Color.white.opacity(0.03)))
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            Divider().overlay(Color.cardStroke)
+            HStack {
+                Text("恢复时会话回到原路径,命名与置顶自动生效").font(.system(size: 10)).foregroundStyle(.tertiary)
+                Spacer()
+                Button("关闭") { dismiss() }
+                    .buttonStyle(HubButtonStyle(tint: Color(white: 0.75), filled: false))
+            }
+        }
+        .padding(18)
+        .frame(width: 620, height: 460)
+        .background(Color.bgDeep.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .alert("彻底删除这个会话?", isPresented: Binding(
+            get: { purgeTarget != nil }, set: { if !$0 { purgeTarget = nil } })) {
+            Button("彻底删除", role: .destructive) {
+                if let t = purgeTarget { vm.trashPurge(t.sid) }
+                purgeTarget = nil
+            }
+            Button("取消", role: .cancel) { purgeTarget = nil }
+        } message: {
+            Text("「\(purgeName)」将被永久删除,命名与置顶一并清理,无法恢复")
+        }
+        .alert("清空回收站?", isPresented: $confirmEmpty) {
+            Button("清空", role: .destructive) { vm.trashEmpty() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将永久删除回收站中全部 \(vm.trashItems.count) 个会话,无法恢复")
+        }
     }
 }
 
