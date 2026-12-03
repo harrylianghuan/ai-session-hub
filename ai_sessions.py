@@ -528,6 +528,126 @@ def cmd_pin(key, on):
     save_pinned(p)
 
 
+# ============ 回收站:删除的历史会话先移入,可恢复/彻底删除 ============
+
+TRASH_DIR = os.path.join(BASE_DIR, "trash")
+
+
+def session_paths(tool, cwd, sid):
+    """返回 (原目录, [会话文件及附属目录])"""
+    if tool == "claude":
+        d = os.path.join(CLAUDE_DIR, munge(cwd))
+        paths = []
+        f = os.path.join(d, sid + ".jsonl")
+        if os.path.exists(f):
+            paths.append(f)
+        sub = os.path.join(d, sid)  # checkpoints 等附属目录
+        if os.path.isdir(sub):
+            paths.append(sub)
+        return d, paths
+    hits = [h for h in glob.glob(os.path.join(CODEX_DIR, "**", f"rollout-*-{sid}.jsonl"),
+                                 recursive=True) if os.path.exists(h)]
+    return (os.path.dirname(hits[0]) if hits else ""), hits
+
+
+def cmd_trash(tool, cwd, sid):
+    """移入回收站(保留原路径元数据与命名/置顶,恢复时原样回来)"""
+    orig_dir, paths = session_paths(tool, cwd, sid)
+    if not paths:
+        print("[!] 找不到会话文件")
+        sys.exit(1)
+    dest = os.path.join(TRASH_DIR, sid)
+    os.makedirs(dest, exist_ok=True)
+    meta = dict(tool=tool, cwd=cwd, sid=sid,
+                title=load_titles().get(sid, ""),
+                deleted_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                orig_dir=orig_dir,
+                files=[os.path.basename(p) for p in paths])
+    with open(os.path.join(dest, "meta.json"), "w") as f:
+        json.dump(meta, f, ensure_ascii=False)
+    for p in paths:
+        try:
+            os.rename(p, os.path.join(dest, os.path.basename(p)))
+        except OSError:
+            pass
+    print(f"[✓] 已移入回收站: {meta['title'] or sid[:12]}")
+
+
+def _trash_dir_size(d):
+    total = 0
+    for root, _, files in os.walk(d):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+def cmd_trash_list():
+    items = []
+    if os.path.isdir(TRASH_DIR):
+        for sid in os.listdir(TRASH_DIR):
+            mp = os.path.join(TRASH_DIR, sid, "meta.json")
+            if not os.path.exists(mp):
+                continue
+            try:
+                m = json.load(open(mp))
+            except (OSError, ValueError):
+                continue
+            m["size_mb"] = round(_trash_dir_size(os.path.join(TRASH_DIR, sid)) / 1048576, 1)
+            items.append(m)
+    items.sort(key=lambda x: x.get("deleted_at", ""), reverse=True)
+    print(json.dumps(dict(sessions=items), ensure_ascii=False))
+
+
+def cmd_trash_restore(sid):
+    """从回收站恢复到原路径(命名/置顶本就保留,直接生效)"""
+    d = os.path.join(TRASH_DIR, sid)
+    mp = os.path.join(d, "meta.json")
+    if not os.path.exists(mp):
+        print("[!] 回收站里没有这个会话")
+        sys.exit(1)
+    m = json.load(open(mp))
+    if m.get("orig_dir"):
+        os.makedirs(m["orig_dir"], exist_ok=True)
+    for f in m.get("files", []):
+        src = os.path.join(d, f)
+        if os.path.exists(src):
+            os.rename(src, os.path.join(m["orig_dir"], f))
+    try:
+        os.remove(mp)
+        os.rmdir(d)
+    except OSError:
+        pass
+    print(f"[✓] 已恢复: {m.get('title') or sid[:12]}")
+
+
+def cmd_trash_purge(sid):
+    """彻底删除(同时清理该会话的命名与置顶)"""
+    shutil.rmtree(os.path.join(TRASH_DIR, sid), ignore_errors=True)
+    for loader, saver, name in [(load_titles, save_titles, "titles"), (load_pinned, save_pinned, "pinned")]:
+        data = loader()
+        if data.pop(sid, None) is not None:
+            saver(data)
+    print(f"[✓] 已彻底删除 {sid[:12]}")
+
+
+def cmd_trash_empty():
+    if not os.path.isdir(TRASH_DIR):
+        print("[✓] 回收站已空")
+        return
+    n = 0
+    for sid in os.listdir(TRASH_DIR):
+        shutil.rmtree(os.path.join(TRASH_DIR, sid), ignore_errors=True)
+        n += 1
+        for loader, saver in [(load_titles, save_titles), (load_pinned, save_pinned)]:
+            data = loader()
+            if data.pop(sid, None) is not None:
+                saver(data)
+    print(f"[✓] 已清空回收站({n} 项)")
+
+
 def cmd_rename(key, title):
     """设置/清除会话标题(留空清除,回退目录名)"""
     t = load_titles()
@@ -887,6 +1007,25 @@ def main():
             print("[!] 用法: focus <tty>")
             sys.exit(1)
         cmd_focus(sys.argv[2])
+    elif op == "trash":
+        if len(sys.argv) < 5:
+            print("[!] 用法: trash <claude|codex> <cwd> <session_id>")
+            sys.exit(1)
+        cmd_trash(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif op == "trash-list":
+        cmd_trash_list()
+    elif op == "trash-restore":
+        if len(sys.argv) < 3:
+            print("[!] 用法: trash-restore <session_id>")
+            sys.exit(1)
+        cmd_trash_restore(sys.argv[2])
+    elif op == "trash-purge":
+        if len(sys.argv) < 3:
+            print("[!] 用法: trash-purge <session_id>")
+            sys.exit(1)
+        cmd_trash_purge(sys.argv[2])
+    elif op == "trash-empty":
+        cmd_trash_empty()
     elif op == "pin":
         if len(sys.argv) < 4:
             print("[!] 用法: pin <session_id> <1|0>")
