@@ -962,7 +962,7 @@ struct HistoryRow: View {
                 if let hl = h.hl, !hl.isEmpty {
                     HighlightedText(parts: hl)
                 } else {
-                    Text((h.digest ?? "").isEmpty ? "(无摘要)" : h.digest!)
+                    Text((h.digest ?? "").isEmpty ? "(无对话内容)" : h.digest!)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary.opacity(0.85))
                         .lineLimit(1).truncationMode(.tail)
@@ -983,7 +983,7 @@ struct HistoryRow: View {
                           tint: Color.claude.opacity(0.9)) { onResume() }
                 rowAction("pencil", help: "重命名会话") { onRename() }
                 if !h.alive {  // 运行中的会话禁止删除(进程还在写文件)
-                    rowAction("trash", help: "移入回收站", tint: Color.danger.opacity(0.8)) { onTrash() }
+                    rowAction("xmark.bin", help: "移入回收站", tint: Color.danger.opacity(0.8)) { onTrash() }
                 }
             }
             .opacity(hover || selected ? 1 : 0.32)
@@ -1439,21 +1439,6 @@ struct ContentView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    Button {
-                        showTrash = true
-                        vm.loadTrash()
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "trash")
-                            if !vm.trashItems.isEmpty {
-                                Text("\(vm.trashItems.count)").monospacedDigit()
-                            }
-                        }
-                        .font(.system(size: 11))
-                        .foregroundStyle(vm.trashItems.isEmpty ? Color.secondary.opacity(0.6) : Color.warn)
-                    }
-                    .buttonStyle(.plain)
-                    .help("回收站(已删除的会话)")
                 }
                 .padding(.horizontal, 10).padding(.vertical, 7)
                 .background(RoundedRectangle(cornerRadius: 9).fill(Color.cardBg))
@@ -1606,7 +1591,7 @@ struct ContentView: View {
                 Button { vm.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
                     .buttonStyle(HubButtonStyle(tint: Color(white: 0.78), filled: false))
                 Spacer()
-                Button { killIdleConfirm = true } label: { Label("回收闲置", systemImage: "trash") }
+                Button { killIdleConfirm = true } label: { Label("回收闲置", systemImage: "trash.slash") }
                     .buttonStyle(HubButtonStyle(tint: .warn, filled: false))
                     .disabled(vm.idleCount == 0)
                 Button { killConfirm() } label: { Label("结束选中", systemImage: "stop.circle") }
@@ -1619,6 +1604,14 @@ struct ContentView: View {
                 } else {
                     Button { vm.loadHistory() } label: { Label("刷新", systemImage: "arrow.clockwise") }
                         .buttonStyle(HubButtonStyle(tint: Color(white: 0.78), filled: false))
+                    Button {
+                        showTrash = true
+                        vm.loadTrash()
+                    } label: {
+                        Label(vm.trashItems.isEmpty ? "回收站" : "回收站 \(vm.trashItems.count)",
+                              systemImage: "trash")
+                    }
+                    .buttonStyle(HubButtonStyle(tint: vm.trashItems.isEmpty ? Color(white: 0.78) : .warn, filled: false))
                     Spacer()
                     Button { resumeSelected() } label: { Label("复活选中会话", systemImage: "arrow.uturn.backward.circle.fill") }
                         .buttonStyle(HubButtonStyle(tint: .claude, filled: true))
