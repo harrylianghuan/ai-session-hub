@@ -776,6 +776,20 @@ def cmd_search(query, days=14):
                     lines_by_file.setdefault(f, []).append(content)
     alive_ids = set(load_cache().get("alive_ids", []))  # 走 5s 刷新写的缓存,省一次 discover
     cwdcache = cache.setdefault("cwd", {})
+    titles = load_titles()
+
+    def sid_of(f):
+        if CLAUDE_DIR in f:
+            return os.path.basename(f)[:-6]
+        m = UUID_RE.search(os.path.basename(f))
+        return m.group(0) if m else None
+
+    # 标题命中:query 出现在用户命名里 → 直接算命中(内容不必匹配)
+    for _, f in targets:
+        t = titles.get(sid_of(f) or "") or ""
+        if t and q.lower() in t.lower():
+            lines_by_file.setdefault(f, [])
+
     results = []
     for f, contents in lines_by_file.items():
         if CLAUDE_DIR in f:
@@ -807,6 +821,9 @@ def cmd_search(query, days=14):
                 snippet = before + match + after
                 hl = [["t", before], ["h", match], ["t", after]]
                 break
+        manual_title = titles.get(sid) or ""
+        if not snippet and manual_title and q.lower() in manual_title.lower():
+            snippet = f"📌 标题命中:{manual_title}"
         cwd = cwdcache.get(f)
         if not cwd:  # cwd 对同一会话文件永远不变 → 按路径永久缓存
             cwd = first_line_cwd(f) or (unmunge(munged) if munged else HOME)
@@ -814,6 +831,8 @@ def cmd_search(query, days=14):
         results.append(dict(session_id=sid, tool=tool, cwd=cwd,
                             digest=snippet or "(命中该会话)",
                             hl=hl,
+                            title=manual_title,
+                            title_source="manual" if manual_title else "",
                             last_active=int(st.st_mtime), size_mb=round(st.st_size / 1048576, 1),
                             alive=sid in alive_ids,
                             label=f"{tool}@{os.path.basename(cwd.rstrip('/')) or 'home'}"))
