@@ -22,7 +22,9 @@ struct SessionData: Decodable {
         let last_active: Double?
         let title: String?
         let title_source: String?
+        let pinned: Bool?
         var id: Int { pid }
+        var pinKey: String { session_id.isEmpty ? "\(label)|\(cwd)" : session_id }
         var displayTitle: String { (title?.isEmpty == false) ? title! : label }
         var isIdle: Bool {
             guard let la = last_active, la > 0 else { return false }
@@ -198,6 +200,14 @@ final class HubVM: ObservableObject {
                 self?.refresh()
                 self?.loadHistory()
             }
+        }
+    }
+
+    func pin(key: String, on: Bool) {
+        status = on ? "📌 已置顶" : "📌 已取消置顶"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            _ = runHelper(["pin", key, on ? "1" : "0"])
+            DispatchQueue.main.async { self?.refresh() }
         }
     }
 
@@ -761,6 +771,11 @@ struct SessionRow: View {
                 .frame(width: 56, alignment: .trailing)
             // 行内操作按钮:常驻淡显,悬停/选中时高亮
             HStack(spacing: 0) {
+                rowAction(s.pinned == true ? "pin.fill" : "pin",
+                          help: s.pinned == true ? "取消置顶" : "置顶会话",
+                          tint: s.pinned == true ? Color.warn : Color(white: 0.72)) {
+                    HubVM.shared.pin(key: s.pinKey, on: s.pinned != true)
+                }
                 rowAction("pencil", help: "重命名会话") { onRename() }
                 rowAction("arrow.right.circle", help: "跳转到 iTerm2 对应标签页") {
                     HubVM.shared.focus(tty: s.tty)
@@ -779,6 +794,14 @@ struct SessionRow: View {
         }
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(
             selected ? Color.claude.opacity(0.45) : Color.cardStroke.opacity(0.6)))
+        .overlay(alignment: .leading) {  // 置顶标记:卡片左缘橙色竖条
+            if s.pinned == true {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color.warn.opacity(0.9))
+                    .frame(width: 3)
+                    .padding(.vertical, 8)
+            }
+        }
         .contentShape(RoundedRectangle(cornerRadius: 12))
         .onTapGesture { onSelect() }
         .onTapGesture(count: 2) { onCopy() }
@@ -1234,7 +1257,7 @@ struct ContentView: View {
     @State private var sortOrder = 0   // 0 默认(tty) 1 CPU 2 内存 3 最近活动
     @State private var statusFilter = 0  // 0 全部 1 闲置 2 高占用
 
-    /// 运行页列表:agent 过滤 + 状态筛选 + 排序
+    /// 运行页列表:agent 过滤 + 状态筛选 + 排序 + 置顶优先
     private var runList: [SessionData.S] {
         var l = vm.sessions.filter { $0.tool == vm.activeTool }
         if statusFilter == 1 { l = l.filter(\.isIdle) }
@@ -1245,7 +1268,7 @@ struct ContentView: View {
         case 3: l.sort { ($0.last_active ?? 0) > ($1.last_active ?? 0) }
         default: break  // tty 序(后端已排)
         }
-        return l
+        return l.filter { $0.pinned == true } + l.filter { $0.pinned != true }  // 置顶永远最前
     }
 
     var body: some View {
@@ -1332,6 +1355,12 @@ struct ContentView: View {
                                        },
                                        onKill: { killTarget = s })
                                 .contextMenu {
+                                    Button {
+                                        vm.pin(key: s.pinKey, on: s.pinned != true)
+                                    } label: {
+                                        Label(s.pinned == true ? "取消置顶" : "置顶会话",
+                                              systemImage: s.pinned == true ? "pin.slash" : "pin")
+                                    }
                                     Button {
                                         renameSession = s
                                         renameText = s.title ?? ""
