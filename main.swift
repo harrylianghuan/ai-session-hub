@@ -983,7 +983,7 @@ struct HistoryRow: View {
                           tint: Color.claude.opacity(0.9)) { onResume() }
                 rowAction("pencil", help: "重命名会话") { onRename() }
                 if !h.alive {  // 运行中的会话禁止删除(进程还在写文件)
-                    rowAction("xmark.bin", help: "移入回收站", tint: Color.danger.opacity(0.8)) { onTrash() }
+                    rowAction("minus.circle", help: "移入回收站", tint: Color.danger.opacity(0.8)) { onTrash() }
                 }
             }
             .opacity(hover || selected ? 1 : 0.32)
@@ -1494,7 +1494,7 @@ struct ContentView: View {
                                             Button(role: .destructive) {
                                                 trashTarget = h
                                             } label: {
-                                                Label("移入回收站", systemImage: "trash")
+                                                Label("移入回收站", systemImage: "minus.circle")
                                             }
                                         }
                                         Button {
