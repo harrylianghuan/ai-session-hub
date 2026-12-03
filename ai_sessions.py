@@ -207,11 +207,15 @@ def extract_text(obj):
     return role, text.strip()
 
 
-def last_message(tool, cwd, sid, cache=None):
-    """读取会话文件尾部取摘要;mtime 缓存命中则零 IO;返回 (digest, mtime)"""
+def last_message(tool, cwd, sid, cache=None, path=None):
+    """读取会话文件尾部取摘要;mtime 缓存命中则零 IO;返回 (digest, mtime)
+
+    path: 已知文件路径时直传,避免含空格目录(如 Application Support)的还原歧义。"""
     if not sid:
         return "", 0
-    if tool == "claude":
+    if path:
+        f = path
+    elif tool == "claude":
         f = os.path.join(CLAUDE_DIR, munge(cwd), sid + ".jsonl")
     else:
         hits = glob.glob(os.path.join(CODEX_DIR, "**", f"rollout-*-{sid}.jsonl"), recursive=True)
@@ -762,6 +766,9 @@ def cmd_kill_idle(dry=False):
     print(f"[✓] 共回收 {len(killed)} 个闲置会话")
 
 
+AUTO_EXCLUDE = ("TwinWorker",)  # 自动化工作区(数字分身等)不算用户会话,不进历史/搜索
+
+
 def cmd_history(limit=40):
     """列出最近的历史会话(含已结束的),供启动器复活"""
     items = []
@@ -769,6 +776,8 @@ def cmd_history(limit=40):
     dcache = cache["digest"]
     alive_ids = {s["session_id"]: s for s in discover()}
     for d in (os.listdir(CLAUDE_DIR) if os.path.isdir(CLAUDE_DIR) else []):
+        if any(x in d for x in AUTO_EXCLUDE):
+            continue
         full = os.path.join(CLAUDE_DIR, d)
         if not os.path.isdir(full):
             continue
@@ -794,7 +803,7 @@ def cmd_history(limit=40):
     out = []
     for it in items[:limit]:
         cwd = first_line_cwd(it["path"]) or (unmunge(it["munged"]) if it["munged"] else HOME)
-        digest, _ = last_message(it["tool"], cwd, it["sid"], dcache)
+        digest, _ = last_message(it["tool"], cwd, it["sid"], dcache, path=it["path"])
         manual_title = load_titles().get(it["sid"])
         out.append(dict(session_id=it["sid"], tool=it["tool"], cwd=cwd, digest=digest,
                         last_active=int(it["mtime"]), size_mb=round(it["size"] / 1048576, 1),
@@ -841,6 +850,8 @@ def cmd_search(query, days=14):
     targets = []
     if os.path.isdir(CLAUDE_DIR):
         for f in glob.glob(os.path.join(CLAUDE_DIR, "*", "*.jsonl")):
+            if any(x in f for x in AUTO_EXCLUDE):
+                continue
             try:
                 st = os.stat(f)
                 if st.st_mtime >= cutoff:
