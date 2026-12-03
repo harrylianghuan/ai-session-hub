@@ -28,6 +28,29 @@ SNAP_DIR = os.path.join(BASE_DIR, "snapshots")
 LATEST = os.path.join(SNAP_DIR, "latest.json")
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
+# 用户置顶的会话(session_id → 1),重启/恢复后依然保留
+PINNED_FILE = os.path.join(BASE_DIR, "pinned.json")
+
+
+def load_pinned():
+    try:
+        with open(PINNED_FILE) as f:
+            p = json.load(f)
+        if isinstance(p, dict):
+            return p
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def save_pinned(p):
+    try:
+        with open(PINNED_FILE, "w") as f:
+            json.dump(p, f, ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+
+
 # 用户手动命名的会话标题(session_id → title),重启/恢复后依然保留
 TITLES_FILE = os.path.join(BASE_DIR, "titles.json")
 
@@ -330,6 +353,7 @@ def discover():
     cache = load_cache()
     dcache = cache["digest"]
     titles = load_titles()
+    pinned = load_pinned()
     sessions = []
     for p in procs:
         p["cwd"] = cwd_map.get(p["pid"]) or HOME
@@ -343,6 +367,7 @@ def discover():
         base = os.path.basename(p["cwd"].rstrip("/")) or "home"
         digest, last_active = last_message(p["tool"], p["cwd"], sid, dcache) if sid else ("", 0)
         manual_title = titles.get(sid) if sid else None  # 手动命名 > 目录名
+        pkey = sid or f"{p['tool']}@{base}|{p['cwd']}"  # 与恢复/命名一致的键(tier2 无 sid)
         sessions.append(dict(pid=p["pid"], tty=p["tty"], cpu=p["cpu"], mem_mb=p["rss_mb"],
                              age=fmt_age(p["etime"]), tool=p["tool"],
                              tool_name=AGENTS.get(p["tool"], {}).get("name", p["tool"]),
@@ -350,6 +375,7 @@ def discover():
                              label=f"{p['tool']}@{base}",
                              title=manual_title or "",
                              title_source="manual" if manual_title else "",
+                             pinned=bool(pinned.get(pkey)),
                              digest=digest, last_active=int(last_active)))
     sessions.sort(key=lambda x: x["tty"])
     # 同一 session_id 去重:存在「原进程 + --resume 副本」并存的窗口期,保留占用更大的进程
@@ -488,6 +514,18 @@ def cmd_new(tool, cwd):
         sh(["tmux", "new-window", "-t", "aihub", "-c", cwd, tool])
     iterm_open_tabs([("tmux", os.path.expanduser("~"), "tmux attach-session -t aihub")])
     print(f"[✓] 已新建 {tool} 会话({cwd})并 attach")
+
+
+def cmd_pin(key, on):
+    """置顶/取消置顶(按 session_id 持久化)"""
+    p = load_pinned()
+    if on:
+        p[key] = 1
+        print(f"[✓] 已置顶 {key[:16]}")
+    else:
+        p.pop(key, None)
+        print(f"[✓] 已取消置顶 {key[:16]}")
+    save_pinned(p)
 
 
 def cmd_rename(key, title):
@@ -830,6 +868,11 @@ def main():
             print("[!] 用法: focus <tty>")
             sys.exit(1)
         cmd_focus(sys.argv[2])
+    elif op == "pin":
+        if len(sys.argv) < 4:
+            print("[!] 用法: pin <session_id> <1|0>")
+            sys.exit(1)
+        cmd_pin(sys.argv[2], sys.argv[3] == "1")
     elif op == "rename":
         if len(sys.argv) < 4:
             print("[!] 用法: rename <session_id> <标题(留空清除)>")
