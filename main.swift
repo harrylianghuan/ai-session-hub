@@ -1671,7 +1671,7 @@ struct ContentView: View {
         }
         .background(Color.bgDeep.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .frame(minWidth: 880, minHeight: 540)
+        .frame(minWidth: 880, minHeight: 500)
         .sheet(isPresented: $restoring) {
             RestoreSheet(vm: vm)
         }
@@ -2114,7 +2114,7 @@ struct HubApp: App {
         WindowGroup(id: "main") {
             ContentView()
         }
-        .defaultSize(width: 960, height: 620)
+        .defaultSize(width: 959, height: 551)
         MenuBarExtra {
             MenuBarContent()
         } label: {
