@@ -22,8 +22,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.svg" width="880" alt="主界面"><br>
-  <sub>主界面 · 会话按 agent 分组(示意图,演示数据)</sub>
+  <img src="docs/screenshot-main.png" width="880" alt="主界面"><br>
+  <sub>主界面 · 会话按 agent 分组(演示模式实拍)</sub>
 </p>
 
 ---
@@ -55,8 +55,18 @@ AI Session Hub 把这些"野生"会话收编进一个 ~28MB 的原生小窗口:*
 ### 📜 历史会话启动器
 最近 40 个会话(含已结束的)全部列出,带摘要、最后活动时间、目录、状态。**双击任意一条,在 iTerm2 复活继续聊**。
 
+<p align="center">
+  <img src="docs/screenshot-history-real.png" width="880" alt="历史会话"><br>
+  <sub>历史会话启动器 —— 双击任意一条即可复活</sub>
+</p>
+
 ### 🔍 全文搜索
 搜索**全部会话的完整对话内容**(不只摘要),命中片段中**关键词橙色高亮**。默认最近 14 天,`--all` 可全量。实测 1.2GB 数据:新词 0.28s、重复词 0.035s。
+
+<p align="center">
+  <img src="docs/screenshot-search.png" width="880" alt="全文搜索"><br>
+  <sub>搜索 "retry" —— 每个命中会话的关键词都高亮标出</sub>
+</p>
 
 ### 💾 快照 + 一键恢复
 重启前保存 `(agent, 会话ID, 工作目录)` 快照;重启后一键恢复——恢复到 iTerm2(逐 tab `--resume`)或 tmux(现场不中断)。**每 10 分钟自动快照**,不怕忘点。
@@ -67,6 +77,11 @@ AI Session Hub 把这些"野生"会话收编进一个 ~28MB 的原生小窗口:*
 
 ### 🗑 回收站与重命名
 结束的会话可移入内置回收站,支持恢复/清空;常用会话可重命名,快速识别。
+
+<p align="center">
+  <img src="docs/screenshot-trash.png" width="880" alt="回收站"><br>
+  <sub>回收站 —— 可恢复或清空已归档的会话</sub>
+</p>
 
 ### 📌 菜单栏常驻
 模板风格菜单栏图标(自动适配深浅色),实时汇总 + 快捷操作;AI 会话合计内存超水位自动变 ⚠️。
