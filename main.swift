@@ -1372,6 +1372,7 @@ struct ContentView: View {
     @State private var restoring = false
     @State private var killIdleConfirm = false
     @State private var tab = 0
+    @State private var didSizeWindow = false
     @State private var renameSession: SessionData.S?
     @State private var renameHistory: HistoryData.H?
     @State private var renameText = ""
@@ -1755,7 +1756,19 @@ struct ContentView: View {
         } message: {
             Text("将结束 \(vm.idleCount) 个超过 24 小时没有新消息的会话,释放内存;历史已落盘,可从「历史会话」随时复活")
         }
-        .onAppear { vm.refresh() }
+        .onAppear {
+            vm.refresh()
+            // WindowGroup(id:) 的 defaultSize 不可靠;启动时按偏好比例设置窗口(959×577 整窗),
+            // 延迟二次设置以覆盖 SwiftUI 布局 pass 的窗口调整
+            if !didSizeWindow, let win = NSApp.windows.first(where: { $0.title.contains("AI Session Hub") }) {
+                didSizeWindow = true
+                let target = NSRect(x: win.frame.origin.x, y: win.frame.origin.y, width: 959, height: 577)
+                win.setFrame(target, display: true, animate: false)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    win.setFrame(target, display: true, animate: false)
+                }
+            }
+        }
         .onChange(of: tab) { newValue in
             if newValue == 1 { vm.loadHistory() }
         }
