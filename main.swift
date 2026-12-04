@@ -16,11 +16,11 @@ struct SessionData: Decodable {
         let tool: String
         let session_id: String
         let match: String
-        let cwd: String
-        let label: String
-        let digest: String?
+        var cwd: String
+        var label: String
+        var digest: String?
         let last_active: Double?
-        let title: String?
+        var title: String?
         let title_source: String?
         let pinned: Bool?
         var id: Int { pid }
@@ -47,14 +47,14 @@ struct HistoryData: Decodable {
     struct H: Decodable, Identifiable {
         let session_id: String
         let tool: String
-        let cwd: String
-        let digest: String?
-        let hl: [[String]]?   // 搜索结果的结构化高亮片段 [["t",前文],["h",关键词],["t",后文]]
+        var cwd: String
+        var digest: String?
+        var hl: [[String]]?   // 搜索结果的结构化高亮片段 [["t",前文],["h",关键词],["t",后文]]
         let last_active: Double
         let size_mb: Double
         let alive: Bool
-        let label: String
-        let title: String?
+        var label: String
+        var title: String?
         let title_source: String?
         var id: String { session_id }
         var displayTitle: String { (title?.isEmpty == false) ? title! : label }
@@ -92,6 +92,54 @@ func pythonPath() -> String {
         "/usr/bin/python3",
     ]
     return candidates.first { FileManager.default.fileExists(atPath: $0) } ?? "/usr/bin/python3"
+}
+
+// MARK: - 演示模式(AI_HUB_DEMO=1):README 截图用虚构数据,避免泄露真实会话
+let isDemoMode = ProcessInfo.processInfo.environment["AI_HUB_DEMO"] == "1"
+
+let demoProjects = ["demo-project", "api-server", "docs", "cli-tool", "web-app", "data-pipeline"]
+let demoDigests = [
+    "🤖 Fixed the pagination glitch — React Query's staleTime was the culprit…",
+    "🙋 Can you add retry logic to the sync worker?",
+    "🤖 Middleware error branches covered, tests at 87%…",
+    "🤖 OpenAPI spec draft for v2 is ready for review…",
+    "🤖 Refactored the auth module into strategy classes…",
+    "🤖 Cobra subcommand skeleton done, config tests next…",
+]
+
+func demoSessions(_ arr: [SessionData.S]) -> [SessionData.S] {
+    guard isDemoMode else { return arr }
+    return arr.enumerated().map { i, s in
+        var s2 = s
+        let n = demoProjects[i % demoProjects.count]
+        s2.title = ""
+        s2.label = "\(s.tool)@\(n)"
+        s2.cwd = "/Users/you/projects/\(n)"
+        s2.digest = demoDigests[i % demoDigests.count]
+        return s2
+    }
+}
+
+func demoHistory(_ arr: [HistoryData.H]) -> [HistoryData.H] {
+    guard isDemoMode else { return arr }
+    return arr.enumerated().map { i, h in
+        var h2 = h
+        let n = demoProjects[i % demoProjects.count]
+        h2.title = ""
+        h2.label = "\(h.tool)@\(n)"
+        h2.cwd = "/Users/you/projects/\(n)"
+        let dg = demoDigests[i % demoDigests.count]
+        h2.digest = dg
+        // 演示模式的高亮片段:把 "retry" 标为命中词,展示搜索高亮效果
+        if let r = dg.range(of: "retry") {
+            h2.hl = [["t", String(dg[dg.startIndex..<r.lowerBound])],
+                     ["h", "retry"],
+                     ["t", String(dg[r.upperBound...])]]
+        } else {
+            h2.hl = [["t", dg]]
+        }
+        return h2
+    }
 }
 
 /// 后端脚本定位:优先 .app 内置(二进制分发自包含),其次开发目录
@@ -306,7 +354,7 @@ final class HubVM: ObservableObject {
                     self.status = "❌ 后端异常: \(out.prefix(120))"
                     return
                 }
-                self.sessions = parsed.sessions
+                self.sessions = demoSessions(parsed.sessions)
                 self.totals = parsed.totals
                 self.appendTotals()
                 if self.activeTool.isEmpty || !parsed.sessions.contains(where: { $0.tool == self.activeTool }) {
@@ -380,7 +428,7 @@ final class HubVM: ObservableObject {
                 guard let self,
                       let data = out.data(using: .utf8),
                       let parsed = try? JSONDecoder().decode(HistoryData.self, from: data) else { return }
-                self.history = parsed.sessions
+                self.history = demoHistory(parsed.sessions)
                 if self.activeHistTool.isEmpty || !parsed.sessions.contains(where: { $0.tool == self.activeHistTool }) {
                     self.activeHistTool = self.groupedHistory.first?.tool ?? ""
                 }
