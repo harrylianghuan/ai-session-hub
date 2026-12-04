@@ -22,8 +22,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.svg" width="880" alt="Main window"><br>
-  <sub>Main window · sessions grouped by agent (mock data)</sub>
+  <img src="docs/screenshot-main.png" width="880" alt="Main window"><br>
+  <sub>Main window · live sessions grouped by agent (demo mode capture)</sub>
 </p>
 
 ---
@@ -55,8 +55,18 @@ Sessions with no new messages for 24h+ are flagged idle. One click batch-termina
 ### 📜 History launcher
 The 40 most recent sessions (including finished ones) are listed with digests and last-activity time. **Double-click any entry to reopen it in iTerm2** with full context.
 
+<p align="center">
+  <img src="docs/screenshot-history-real.png" width="880" alt="History launcher"><br>
+  <sub>History launcher — double-click any session to revive it</sub>
+</p>
+
 ### 🔍 Full-text search
 Search the **entire conversation content** of all sessions — not just digests. Keywords are highlighted in context snippets. Defaults to the last 14 days; `--all` for full history.
+
+<p align="center">
+  <img src="docs/screenshot-search.png" width="880" alt="Full-text search with highlighted keyword"><br>
+  <sub>Searching "retry" — the keyword is highlighted in every hit</sub>
+</p>
 
 ### 💾 Snapshots + one-click restore
 Save `(agent, session_id, cwd)` as a snapshot before restarting; restore everything afterwards — into iTerm2 tabs (`claude --resume <id>` / `codex resume <id>`) or into tmux (nothing interrupted). Snapshots also auto-save every 10 minutes.
@@ -67,6 +77,11 @@ Save `(agent, session_id, cwd)` as a snapshot before restarting; restore everyth
 
 ### 🗑 Trash & rename
 Move finished sessions to a built-in trash, restore or empty them later. Rename frequently-used sessions for quick recognition.
+
+<p align="center">
+  <img src="docs/screenshot-trash.png" width="880" alt="Trash view"><br>
+  <sub>Trash — restore or empty archived sessions</sub>
+</p>
 
 ### 📌 Menu bar companion
 A template-style menu bar icon (auto-adapts to light/dark menus) with totals and quick actions; flips to ⚠️ when agent memory exceeds the watermark.
