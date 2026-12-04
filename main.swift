@@ -1591,7 +1591,7 @@ struct ContentView: View {
                 Button { vm.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
                     .buttonStyle(HubButtonStyle(tint: Color(white: 0.78), filled: false))
                 Spacer()
-                Button { killIdleConfirm = true } label: { Label("回收闲置", systemImage: "trash.slash") }
+                Button { killIdleConfirm = true } label: { Label("回收闲置", systemImage: "arrow.triangle.2.circlepath") }
                     .buttonStyle(HubButtonStyle(tint: .warn, filled: false))
                     .disabled(vm.idleCount == 0)
                 Button { killConfirm() } label: { Label("结束选中", systemImage: "stop.circle") }
