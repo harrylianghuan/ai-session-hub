@@ -784,9 +784,10 @@ struct SessionRow: View {
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(Capsule().fill(Color.white.opacity(0.06)))
                     if s.match == "none" {
-                        Text("新会话")
+                        Text("💬 尚无对话")
                             .font(.system(size: 10))
                             .foregroundStyle(.tertiary)
+                            .help("该窗口还没有发过消息,未产生会话文件;发第一条消息后自动出现摘要")
                     }
                     if s.isIdle {
                         Text(String(format: "闲置 %.1f 天", s.idleDays))
@@ -1909,7 +1910,8 @@ struct RestoreSheet: View {
             }
             Spacer()
             if !e.precise {
-                Text("⚠️ 新会话").font(.system(size: 10)).foregroundStyle(Color.warn)
+                Text("⚠️ 原目录重启").font(.system(size: 10)).foregroundStyle(Color.warn)
+                    .help("该 agent 暂不支持精确恢复:将在原目录重启为新会话,历史不接续")
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
