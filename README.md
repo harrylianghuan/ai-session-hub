@@ -5,8 +5,12 @@
 <h1 align="center">AI Session Hub</h1>
 
 <p align="center">
-  <b>macOS 原生的终端 AI 会话管家</b><br>
-  <sub>Manage your terminal AI coding agent sessions — monitor, recycle, revive & restore.</sub>
+  <b>A native macOS manager for your terminal AI coding agents</b><br>
+  <sub>Monitor · Recycle · Revive & Restore your Claude Code / Codex / Gemini sessions</sub>
+</p>
+
+<p align="center">
+  <a href="README.zh-CN.md">简体中文</a> · English
 </p>
 
 <p align="center">
@@ -14,54 +18,88 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/harrylianghuan/ai-session-hub" alt="license"></a>
   <img src="https://img.shields.io/badge/platform-macOS%2013%2B-lightgrey?logo=apple" alt="platform">
   <img src="https://img.shields.io/badge/arch-universal%20%28arm64%20%2B%20x86_64%29-blue" alt="arch">
-  <img src="https://img.shields.io/badge/SwiftUI%20%2B%20Python-零依赖-8E8E93" alt="stack">
+  <img src="https://img.shields.io/badge/SwiftUI%20%2B%20Python-zero%20deps-8E8E93" alt="stack">
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.svg" width="880" alt="主界面"><br>
-  <sub>主界面 · 运行中的会话按 agent 分组(示意图,演示数据)</sub>
+  <img src="docs/screenshot.svg" width="880" alt="Main window"><br>
+  <sub>Main window · sessions grouped by agent (mock data)</sub>
 </p>
 
 ---
 
-## 目录
+## Why
 
-- [为什么做这个](#为什么做这个)
-- [快速开始](#快速开始)
-- [功能亮点](#功能亮点)
-- [界面导览与交互速查](#界面导览与交互速查)
-- [支持的 Agent](#支持的-agent)
-- [工作原理](#工作原理)
-- [与其他方案的对比](#与其他方案的对比)
-- [隐私与安全](#隐私与安全)
-- [FAQ](#faq)
-- [Roadmap](#roadmap)
-- [贡献](#贡献)
-- [致谢与声明](#致谢与声明)
+If you work with Claude Code / Codex CLI all day, your terminal quickly fills up with a dozen agent sessions that:
 
-## 为什么做这个
+- 🍴 **quietly eat memory** — a single claude session can take 100–300MB
+- 💔 **break on restart** — after rebooting the terminal or machine, you have to `--resume` them back one by one
+- 🫥 **are unrecognizable** — session UUIDs tell you nothing about what was being discussed
 
-用 Claude Code / Codex CLI 干活的人,终端里很快就会散落十几个会话。它们:
+AI Session Hub rounds up those "stray" sessions into one lightweight native window: **see them, recognize them, never lose them**.
 
-- 🍴 **偷偷吃内存**——单个 claude 会话可以吃 100–300MB,十几个就是好几百 MB
-- 💔 **重启就乱**——重启终端或电脑后,要手动一个个 `--resume` 找回来
-- 🫥 **没人认得出**——哪个会话在干嘛?只有 session ID,没有面孔
+## Features
 
-AI Session Hub 把这些"野生"会话收编进一个 60MB 的原生小窗口:**看清它、认出它、重启不怕丢**。
+### 📊 Live resource monitoring
+CPU / memory / uptime per session, refreshed every 5s. CPU > 30% turns red, memory > 200MB turns amber. Summary cards show totals.
 
-## 快速开始
+### 🗂 Agent tabs
+A row of agent chips (Claude Code / Codex / Gemini…) with official brand marks and session counts — click one to see only its sessions. Newly installed CLIs appear automatically.
 
-**方式一:直接下载(推荐)**
+### 💬 Session digests
+The most recent message of every session is shown as a digest (🙋 you / 🤖 the agent), so you can tell at a glance which session is which.
 
-1. 从 [Releases](https://github.com/harrylianghuan/ai-session-hub/releases/latest) 下载 `AI-Session-Hub-v1.0.0-universal-macos.zip` 并解压
-2. 把 **AI Session Hub.app** 拖入「应用程序」文件夹
-3. 首次打开:**右键 App → 打开 → 再点「打开」**(个人开发未做 Apple 公证,放行一次即可),或:
+### ♻️ Idle recycle
+Sessions with no new messages for 24h+ are flagged idle. One click batch-terminates them to free memory — conversation history stays on disk and can be revived anytime.
+
+### 📜 History launcher
+The 40 most recent sessions (including finished ones) are listed with digests and last-activity time. **Double-click any entry to reopen it in iTerm2** with full context.
+
+### 🔍 Full-text search
+Search the **entire conversation content** of all sessions — not just digests. Keywords are highlighted in context snippets. Defaults to the last 14 days; `--all` for full history.
+
+### 💾 Snapshots + one-click restore
+Save `(agent, session_id, cwd)` as a snapshot before restarting; restore everything afterwards — into iTerm2 tabs (`claude --resume <id>` / `codex resume <id>`) or into tmux (nothing interrupted). Snapshots also auto-save every 10 minutes.
+
+<p align="center">
+  <img src="docs/restore-flow.svg" width="760" alt="Restore flow">
+</p>
+
+### 🗑 Trash & rename
+Move finished sessions to a built-in trash, restore or empty them later. Rename frequently-used sessions for quick recognition.
+
+### 📌 Menu bar companion
+A template-style menu bar icon (auto-adapts to light/dark menus) with totals and quick actions; flips to ⚠️ when agent memory exceeds the watermark.
+
+## Performance
+
+Measured on 1.2GB of real session data:
+
+| Operation | Cost |
+|---|---|
+| 5s background refresh | 0.33s (UI rebuild skipped when nothing changed) |
+| Search · repeated keyword | 0.035s |
+| Search · new keyword | 0.28s |
+| Resident memory | ~28MB |
+| CPU while in background | ≈ 0% |
+
+No index, no daemon, no network — grep + caching does all the work.
+
+## Install
+
+### Option 1: Download (recommended)
+
+1. Grab `AI-Session-Hub-v1.1.0-universal-macos.zip` from [Releases](https://github.com/harrylianghuan/ai-session-hub/releases/latest) and unzip
+2. Drag **AI Session Hub.app** into `/Applications`
+3. First launch: **right-click → Open → Open** (no Apple notarization; allow once), or:
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/AI Session Hub.app"
 ```
 
-**方式二:源码构建**
+Requirements: macOS 13+; universal binary (Apple Silicon / Intel); system Python 3 only.
+
+### Option 2: Build from source
 
 ```bash
 git clone https://github.com/harrylianghuan/ai-session-hub.git
@@ -69,124 +107,74 @@ cd ai-session-hub
 ./build.sh && open AISessionHub.app
 ```
 
-> 要求:macOS 13+;Universal 二进制(Apple Silicon / Intel 均可);只需系统自带 Python 3。
+## Supported Agents
 
-## 功能亮点
-
-### 📊 实时资源监控
-每 5 秒刷新各会话的 CPU / 内存 / 运行时长。CPU 超 30% 标红、内存超 200MB 标橙——谁在偷偷吃资源一眼可见。顶部汇总卡实时显示合计值。
-
-### 🗂 按 Agent 选项卡分组
-顶部一排 agent 芯片(Claude Code / Codex / Gemini …),**点谁显示谁**。带官方品牌标识、会话数角标,装了新 CLI 会自动出现在面板里。
-
-### 💬 会话摘要识别
-自动读取每个会话**最近一条对话**作为摘要(🙋 你说的 / 🤖 AI 回的),一眼认出"这是聊数据质量方案的那个会话"。
-
-### ♻️ 闲置会话一键回收
-进程活着但超过 24 小时没有新消息 = 闲置。一个按钮批量结束、释放内存;对话历史已落盘,随时能拉回来。列表里每个闲置会话都带「闲置 X 天」徽章。
-
-### 📜 历史会话启动器
-不只管活着的——最近 40 个会话(含已结束的)全部列出,带摘要、最后活动时间、目录、状态。**双击任意一条,直接在 iTerm2 复活继续聊**。
-
-### 💾 快照 + 一键恢复
-重启前点「保存快照」,重启后点「一键恢复全部」——所有会话在 iTerm2 逐 tab `--resume` 拉回,或恢复进 tmux(现场不中断)。
-
-<p align="center">
-  <img src="docs/restore-flow.svg" width="760" alt="恢复流程">
-</p>
-
-### 📌 菜单栏常驻 + 水位告警
-菜单栏图标实时显示合计资源;AI 会话合计内存超水位(1.5GB)自动变 ⚠️ 提醒你该回收了。
-
-## 界面导览与交互速查
-
-<p align="center">
-  <img src="docs/screenshot-history.svg" width="880" alt="历史会话页"><br>
-  <sub>历史会话页 · 双击复活任意会话(示意图,演示数据)</sub>
-</p>
-
-| 操作 | 效果 |
-|---|---|
-| 单击会话行 | 选中(可「结束选中」) |
-| 双击运行中的行 | 复制该会话 ID(手动 `--resume` 用) |
-| 双击历史行 | 在 iTerm2 打开并恢复该会话 |
-| 切换顶部芯片 | 只看对应 agent 的会话 |
-| 菜单栏图标 | 汇总数据 + 保存快照 / 回收闲置快捷入口 |
-| CLI | `python3 ai_sessions.py list / save / restore / history / kill-idle --list` |
-
-## 支持的 Agent
-
-| 级别 | Agent | 能力 |
+| Tier | Agents | Capabilities |
 |---|---|---|
-| **深度** | Claude Code、Codex CLI | 会话识别 + 摘要 + 精确 `--resume` 恢复 |
-| **标准** | Gemini CLI、OpenCode、Amp、Cursor Agent、Copilot CLI、Qwen Code、Aider、Crush、Goose | 进程识别(含 `node`/`python` 包装形态)+ 资源监控 + 快照恢复(原目录重启) |
+| **Deep** | Claude Code, Codex CLI | session matching + digest + precise `--resume` restore |
+| **Standard** | Gemini CLI, OpenCode, Amp, Cursor Agent, Copilot CLI, Qwen Code, Aider, Crush, Goose | process detection (incl. `node`/`python` wrappers) + resource monitoring + snapshot restore (restart in place) |
 
-新增支持只需在后端 `AGENTS` 注册表加一行。
+Adding an agent is one line in the backend `AGENTS` registry.
 
-## 工作原理
+## How it works
 
-**对话历史本来就落盘**:`~/.claude/projects/` 与 `~/.codex/sessions/` 会实时追加每条消息。所以"保存会话"只需记录 `(agent, session_id, 工作目录)` 三元组;恢复 = 在对应目录执行 `claude --resume <id>` / `codex resume <id>`。
+Conversation history is **already persisted** by the CLIs themselves (`~/.claude/projects/`, `~/.codex/sessions/` — appended on every message). So "saving" a session only records `(agent, session_id, cwd)`; restoring just replays `--resume` in the right directory.
 
-会话识别用两个启发式:
+Session↔process matching uses two heuristics: the `--resume <uuid>` in the process argv, and **process start time ≈ session-file birth time** alignment.
 
-1. 进程命令行里的 `--resume <uuid>`(显式恢复过的会话)
-2. **进程启动时间 ≈ 会话文件创建时间**对齐(新开的会话)
+## Comparison
 
-## 与其他方案的对比
-
-| 方案 | 最适合 | 一句话 |
+| Approach | Best for | One-liner |
 |---|---|---|
-| **tmux** | 事前规划 | 会话跑在 tmux 里根本不会断;但忘了开就享受不到 |
-| **AI Session Hub** | 收编存量 | 你已经散落在终端里的十几个会话,现在也能管、能恢复 |
-| vibe-kanban / claude-squad 等 | 多 agent 并行编排 | 在自建容器里开新会话,偏重度工作流 |
+| **tmux** | Planned setups | sessions in tmux never break; useless if you forgot to start one |
+| **AI Session Hub** | Existing strays | manages the dozen sessions already scattered in your terminal |
+| vibe-kanban / claude-squad | Multi-agent orchestration | heavyweight containers for new sessions |
 
-三者不冲突:新会话放 tmux、存量交给 Hub、重度并行上编排工具。
+They compose: new sessions in tmux, strays in Hub, heavy parallel work in orchestrators.
 
-## 隐私与安全
+## Privacy
 
-- **零网络、零遥测**,所有数据留在本机
-- 快照只存元数据(路径 / 会话 ID / 摘要前 100 字),存在本机,`.gitignore` 默认排除
-- 不读取会话完整内容,不上传任何东西
-- 源码两个文件(`ai_sessions.py` + `main.swift`),约 1000 行,可完整审计
+- Zero network, zero telemetry — everything stays local
+- Snapshots store metadata only (paths / session IDs / 100-char digests), excluded from git by default
+- ~1000 lines of auditable source (`ai_sessions.py` + `main.swift`)
 
 ## FAQ
 
-**Q:首次打开提示"无法验证开发者"?**
-个人开发没有 Apple Developer 账号($99/年)做公证。右键 App → 打开 → 放行一次即可,或用上面的 `xattr` 命令。
+**Q: "Cannot verify developer" on first launch?**
+Individual developer, no Apple Developer account ($99/yr) for notarization. Right-click → Open to allow once.
 
-**Q:重启后正在执行的任务会续跑吗?**
-不会。恢复拉回的是完整对话历史和上下文;执行到一半的命令、终端滚动缓冲、输入框草稿会丢失。
+**Q: Will in-flight tasks resume?**
+No. Restore brings back full conversation context; running commands, terminal scrollback and input drafts are lost.
 
-**Q:我的 agent 不在支持列表里?**
-标准级已覆盖 11 种常见 CLI。二进制名特殊的话,在后端 `AGENTS` 注册表加一行即可,欢迎提 PR。
+**Q: My agent isn't listed?**
+11 common CLIs are covered. Special binary names: add one line to the backend `AGENTS` registry — PRs welcome.
 
-**Q:会话数据存在哪?工具会动它吗?**
-历史永远在 claude / codex 官方目录里,本工具只**读**元数据和最后一条消息做摘要,不修改、不迁移。
+**Q: Where does my data live? Does the tool touch it?**
+History always stays in the official claude/codex directories. This tool only *reads* metadata and the last message for digests.
 
-**Q:和 tmux 是竞争关系吗?**
-是互补。tmux 让会话不断,Hub 让已经断不了的野生会话也能被管理和恢复;Hub 的「一键恢复」也支持直接恢复进 tmux。
+**Q: Is this a tmux replacement?**
+They complement each other: tmux prevents breaks, Hub rescues what already broke — and Hub can restore *into* tmux.
 
 ## Roadmap
 
-- [ ] Gemini / OpenCode 等标准级 agent 的会话级精确恢复
-- [ ] 全局快捷键快速唤起
-- [ ] 会话内容全文搜索
-- [ ] 开机自启 + 登录后自动恢复
-- [ ] Apple 公证(如果哪天有了开发者账号)
+- [ ] Deep restore for standard-tier agents (Gemini session matching)
+- [ ] Global hotkey
+- [ ] Launch at login + auto-restore
+- [ ] Apple notarization (if a developer account ever materializes)
 
-## 贡献
+## Contributing
 
-欢迎 Issue / PR:新 agent 适配、UI 打磨、bug 修复。提交前请跑:
+Issues and PRs welcome — agent adaptations, UI polish, bug fixes. Before submitting:
 
 ```bash
-python3 ai_sessions.py list          # 后端功能自检
-./build.sh && open AISessionHub.app  # 前端构建验证
+python3 ai_sessions.py list          # backend self-check
+./build.sh && open AISessionHub.app  # frontend build
 ```
 
-## 致谢与声明
+## Acknowledgments
 
-- Agent 品牌标识来自 [simple-icons](https://simple-icons.org),各商标归其所有者
-- 本项目为个人本地工具,与 Anthropic / OpenAI / Google 无关联
+- Agent brand marks from [simple-icons](https://simple-icons.org); trademarks belong to their owners
+- Personal local tool; not affiliated with Anthropic, OpenAI or Google
 
 ## License
 
